@@ -25,7 +25,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from functools import lru_cache
-
+from typing import NamedTuple
 
 STOP_WORDS = frozenset("""
 a an the and or but if then than so because as at by for from in into
@@ -328,8 +328,20 @@ def _raw_tokens(text: str) -> list[str]:
     Stop words are kept in their original form so they are still recognized;
     every other token is reduced to its canonical alias or singular form.
     """
-    for pattern, replacement in TEXT_ALIASES:
-        text = pattern.sub(replacement, text)
+    _TEXT_ALIAS_RE = re.compile(
+        r"\b(?:node\s+js|react\s+js|vue\s+js|next\s+js|c\s+sharp|c\s+plus\s+plus)\b",
+        re.IGNORECASE,
+    )
+    _TEXT_ALIAS_MAP = {
+        "node js": "nodejs", "react js": "reactjs", "vue js": "vuejs",
+        "next js": "nextjs", "c sharp": "csharp", "c plus plus": "cpp",
+    }
+
+    def _alias_replacement(match: re.Match) -> str:
+        return _TEXT_ALIAS_MAP[" ".join(match.group().lower().split())]
+
+    # inside _raw_tokens:
+    text = _TEXT_ALIAS_RE.sub(_alias_replacement, text)
 
     tokens: list[str] = []
     for match in TOKEN_RE.finditer(text):
@@ -752,6 +764,24 @@ def classify_match_terms(
         "profile_only": profile_only_terms,
     }
 
+class _TextFeatures(NamedTuple):
+    tokens: frozenset
+    phrases: frozenset
+    required: frozenset
+    preferred: frozenset
+
+@lru_cache(maxsize=256)
+def _title_features(title: str, company: str | None) -> _TextFeatures:
+    tokens, phrases = _evidence(_clean_text(title, company))
+    return _TextFeatures(frozenset(tokens), frozenset(phrases), frozenset(), frozenset())
+
+@lru_cache(maxsize=256)
+def _description_features(description: str, company: str | None) -> _TextFeatures:
+    cleaned = _clean_text(description, company)
+    tokens, phrases = _evidence(cleaned)
+    required, preferred = _requirement_classifications(cleaned)
+    return _TextFeatures(frozenset(tokens), frozenset(phrases),
+                         frozenset(required), frozenset(preferred))
 
 def build_requirement_term_evidence(
     description: str | None,
@@ -760,10 +790,8 @@ def build_requirement_term_evidence(
     section_names: Sequence[str] = RESUME_EVIDENCE_SECTIONS,
 ) -> dict[str, list[str]]:
     """Show which resume sections contain each required or preferred term."""
-    cleaned_description = _clean_text(description or "", company)
-    required_terms, preferred_terms = _requirement_classifications(
-        cleaned_description
-    )
+    features = _description_features(description or "", company)
+    required_terms, preferred_terms = features.required, features.preferred
 
     evidence = {}
 
@@ -800,17 +828,22 @@ def score_resume_job_match(
     else:
         resume_keys = prepared_resume_features
 
-    weigh = _make_weigher(term_weights)
+    _weigh_uncached = _make_weigher(term_weights)
+    _weigh_memo: dict[str, float] = {}
 
-    cleaned_title = _clean_text(title or "", company)
-    cleaned_description = _clean_text(description or "", company)
+    def weigh(term: str) -> float:
+        value = _weigh_memo.get(term)
+        if value is None:
+            value = _weigh_memo[term] = _weigh_uncached(term)
+        return value
 
-    title_tokens, title_phrases = _evidence(cleaned_title)
-    description_tokens, description_phrases = _evidence(cleaned_description)
-
-    required_terms, preferred_terms = _requirement_classifications(
-        cleaned_description
-    )
+    title_features = _title_features(title or "", company)
+    description_features = _description_features(description or "", company)
+    title_tokens, title_phrases = title_features.tokens, title_features.phrases
+    description_tokens = description_features.tokens
+    description_phrases = description_features.phrases
+    required_terms = description_features.required
+    preferred_terms = description_features.preferred
     requirement_tokens = required_terms
 
     def classify_resume_evidence(terms: set[str]) -> tuple[list[str], list[str]]:
