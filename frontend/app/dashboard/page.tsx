@@ -409,6 +409,28 @@ const parsedFieldLabels: [string, string][] = [
   ["links", "Links"],
 ];
 
+class ApiError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+/** Run states after which the backend will not change the run again. */
+const TERMINAL_STATUSES = new Set([
+  "succeeded",
+  "completed",
+  "failed",
+  "error",
+  "cancelled",
+  "canceled",
+]);
+
+const recommendationRank = { prioritize: 0, review: 1, exclude: 2 } as const;
+
 async function apiRequest<T>(
   path: string,
   token: string,
@@ -436,7 +458,7 @@ async function apiRequest<T>(
       data && typeof data.detail === "string"
         ? data.detail
         : `Request failed (${response.status}).`;
-    throw new Error(detail);
+    throw new ApiError(detail, response.status);
   }
 
   return data as T;
@@ -1150,6 +1172,8 @@ function ResumeMatchCard({
   onSave: () => void;
   onMarkApplied: (applicationId: number) => void;
 }) {
+  const [showDetails, setShowDetails] = useState(false);
+
   return (
     <article className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -1180,7 +1204,7 @@ function ResumeMatchCard({
             </p>
           </div>
 
-          {match.profile_match_score !== null && (
+          {match.profile_match_score != null && (
             <div className="rounded-xl bg-violet-50 px-4 py-3 text-center">
               <p className="text-2xl font-extrabold text-violet-800">
                 {match.profile_match_score}
@@ -1293,6 +1317,17 @@ function ResumeMatchCard({
         </p>
       </div>
 
+      <button
+        type="button"
+        onClick={() => setShowDetails((open) => !open)}
+        aria-expanded={showDetails}
+        className="mt-4 text-sm font-semibold text-violet-700 underline underline-offset-2 hover:text-violet-900"
+      >
+        {showDetails ? "Hide term details" : "Show term details"}
+      </button>
+
+      {showDetails && (
+        <>
       {match.match_reasons.length > 0 && (
         <ul className="mt-4 space-y-1 text-sm text-slate-600">
           {match.match_reasons.map((reason, index) => (
@@ -1301,7 +1336,7 @@ function ResumeMatchCard({
         </ul>
       )}
 
-      {match.profile_match_score !== null && (
+      {match.profile_match_score != null && (
         <div className="mt-4 rounded-lg border border-violet-100 bg-violet-50/50 p-3">
           <p className="text-sm font-semibold text-violet-900">
             Combined resume and candidate-profile match
@@ -1339,7 +1374,7 @@ function ResumeMatchCard({
         </div>
       )}
 
-      {match.profile_match_score !== null &&
+      {match.profile_match_score != null &&
         match.terms_not_found_in_resume_or_profile.length > 0 && (
           <div className="mt-4">
             <p className="text-xs font-bold tracking-wide text-slate-500 uppercase">
@@ -1425,10 +1460,10 @@ function ResumeMatchCard({
           combinedMissing,
           resumeMissing,
         }) => {
-          const profileOnly = match.profile_match_score !== null
+          const profileOnly = match.profile_match_score != null
             ? profileFound.filter((term) => !found.includes(term))
             : [];
-          const notFound = match.profile_match_score !== null
+          const notFound = match.profile_match_score != null
             ? combinedMissing
             : resumeMissing;
 
@@ -1478,7 +1513,7 @@ function ResumeMatchCard({
                 {notFound.length > 0 && (
                   <div className="mt-2">
                     <p className="text-xs text-slate-500">
-                      {match.profile_match_score !== null
+                      {match.profile_match_score != null
                         ? "Not found in either source"
                         : "Not found in resume"}
                     </p>
@@ -1572,6 +1607,9 @@ function ResumeMatchCard({
         </div>
       )}
 
+        </>
+      )}
+
       <div className="mt-4 flex flex-wrap items-center gap-3">
         {match.source_url && (
           <a
@@ -1656,11 +1694,15 @@ export default function DashboardPage() {
   // polling loop (which would fire an immediate extra request each time).
   const resumesRef = useRef<ApiResume[]>(resumes);
   const selectedResumeIdRef = useRef(selectedResumeId);
+  const resumeMatchesRef = useRef<ResumeJobMatchResult | null>(resumeMatches);
 
   useEffect(() => {
     resumesRef.current = resumes;
     selectedResumeIdRef.current = selectedResumeId;
-  }, [resumes, selectedResumeId]);
+    resumeMatchesRef.current = resumeMatches;
+  }, [resumes, selectedResumeId, resumeMatches]);
+
+  const [showExcluded, setShowExcluded] = useState(false);
 
   /* ---- Candidate profile autofill ---- */
   const [profileFillLoading, setProfileFillLoading] = useState<
@@ -1713,11 +1755,12 @@ export default function DashboardPage() {
       const result = await apiRequest<ApiResume[]>("/api/resumes", token);
       setResumes(result);
 
-      const selectedResumeStillExists =
-        selectedResumeId &&
-        result.some((resume) => String(resume.id) === selectedResumeId);
-
-      if (!selectedResumeStillExists) {
+      // Only discard results when the resume they were produced for is gone.
+      const selected = selectedResumeIdRef.current;
+      if (
+        selected &&
+        !result.some((resume) => String(resume.id) === selected)
+      ) {
         setResumeMatches(null);
         setResumeMatchNotice("");
       }
@@ -1735,7 +1778,7 @@ export default function DashboardPage() {
     } finally {
       setResumesLoading(false);
     }
-  }, [getToken, selectedResumeId]);
+  }, [getToken]);
 
   /** The single way to change pages: clears stale messages and refreshes what the next page needs. */
   const goTo = useCallback(
@@ -1876,16 +1919,29 @@ export default function DashboardPage() {
 
   // Poll durable screening status and load the results already persisted by the worker.
   // Only depends on the run itself: resume info is read from refs, and the
-  // (large) results page is only re-fetched when the processed count changes
-  // or the run finishes.
+  // (large) results page is only re-fetched when the processed count changes,
+  // the run finishes, or we have no results for this run yet.
   useEffect(() => {
     if (!screeningRunId || !isLoaded || !isSignedIn) return;
 
     let cancelled = false;
-    let timeout: ReturnType<typeof setTimeout>;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
     let lastProcessed = -1;
+    let failures = 0;
+
+    function clearSavedRun() {
+      if (typeof window !== "undefined" && user?.id) {
+        window.localStorage.removeItem(`ai-applier:screening-run:${user.id}`);
+      }
+    }
 
     async function pollScreeningRun() {
+      // Don't poll while the tab is in the background.
+      if (typeof document !== "undefined" && document.hidden) {
+        timeout = setTimeout(pollScreeningRun, 5000);
+        return;
+      }
+
       try {
         const token = await getToken();
         if (!token) throw new Error("Please sign in again.");
@@ -1896,11 +1952,18 @@ export default function DashboardPage() {
         );
 
         if (cancelled) return;
+        failures = 0;
         setScreeningRunStatus(status);
 
-        const active = status.status === "queued" || status.status === "running";
+        const active = !TERMINAL_STATUSES.has(status.status);
+        const missingResults =
+          resumeMatchesRef.current?.run_id !== screeningRunId;
 
-        if (status.processed_count !== lastProcessed || !active) {
+        if (
+          missingResults ||
+          status.processed_count !== lastProcessed ||
+          !active
+        ) {
           const params = new URLSearchParams({
             skip: "0",
             limit: "100",
@@ -1927,17 +1990,20 @@ export default function DashboardPage() {
               existingItems.map((item) => [item.id, item]),
             );
 
+            // Keep objects we already have so their identity stays stable.
             for (const item of page.items) {
-              mergedItems.set(item.id, item);
+              if (!mergedItems.has(item.id)) mergedItems.set(item.id, item);
             }
 
             return {
               run_id: page.run_id,
               resume_id: resumeId,
-              resume_filename: resumeFilename,
-              items: Array.from(mergedItems.values()).sort(
-                (a, b) => a.id - b.id,
-              ),
+              resume_filename:
+                resumeFilename ??
+                (current?.run_id === page.run_id
+                  ? current.resume_filename
+                  : undefined),
+              items: Array.from(mergedItems.values()),
               total: page.total,
               skip: 0,
               limit: page.limit,
@@ -1955,31 +2021,52 @@ export default function DashboardPage() {
         }
 
         setMatchingLoading(false);
+        clearSavedRun();
 
-        if (typeof window !== "undefined" && user?.id) {
-          window.localStorage.removeItem(
-            `ai-applier:screening-run:${user.id}`,
-          );
-        }
-
-        if (status.status === "succeeded") {
+        if (status.status === "succeeded" || status.status === "completed") {
+          setResumeMatchError("");
           setResumeMatchNotice(
             `Screening complete: ${status.processed_count} jobs processed, ${status.prioritized_count} prioritized, ${status.review_count} for review, and ${status.excluded_count} excluded.`,
           );
         } else {
           setResumeMatchError(
-            status.error_message || `Screening run ended with status: ${status.status}.`,
+            status.error_message ||
+              `Screening run ended with status: ${status.status}.`,
           );
         }
       } catch (err) {
         if (cancelled) return;
+        failures += 1;
+
+        const fatal =
+          err instanceof ApiError &&
+          (err.status === 404 || err.status === 403);
+
+        if (fatal || failures >= 5) {
+          // The run is gone or the API keeps failing: stop, unlock the page
+          // and forget the saved run so it is not restored on every visit.
+          clearSavedRun();
+          setMatchingLoading(false);
+          setScreeningRunId(null);
+          setScreeningRunStatus(null);
+          setResumeMatchNotice("");
+          setResumeMatchError(
+            err instanceof Error
+              ? err.message
+              : "Screening progress is unavailable.",
+          );
+          return;
+        }
 
         setResumeMatchError(
           err instanceof Error
-            ? err.message
+            ? `${err.message} Retrying...`
             : "Could not refresh screening progress. Retrying...",
         );
-        timeout = setTimeout(pollScreeningRun, 5000);
+        timeout = setTimeout(
+          pollScreeningRun,
+          Math.min(5000 * failures, 30000),
+        );
       }
     }
 
@@ -1987,7 +2074,7 @@ export default function DashboardPage() {
 
     return () => {
       cancelled = true;
-      clearTimeout(timeout);
+      if (timeout) clearTimeout(timeout);
     };
   }, [screeningRunId, isLoaded, isSignedIn, getToken, user?.id]);
 
@@ -2218,6 +2305,33 @@ export default function DashboardPage() {
         return application ? [toJob(job, application)] : [];
       }),
     [trackedApiJobs, applicationByJobId],
+  );
+
+  const sortedMatches = useMemo(
+    () =>
+      [...(resumeMatches?.items ?? [])].sort(
+        (a, b) =>
+          recommendationRank[a.recommendation] -
+            recommendationRank[b.recommendation] ||
+          (b.profile_match_score ?? b.match_score) -
+            (a.profile_match_score ?? a.match_score) ||
+          b.role_relevance_score - a.role_relevance_score ||
+          a.id - b.id,
+      ),
+    [resumeMatches],
+  );
+
+  const excludedMatchCount = useMemo(
+    () => sortedMatches.filter((m) => m.recommendation === "exclude").length,
+    [sortedMatches],
+  );
+
+  const visibleMatches = useMemo(
+    () =>
+      showExcluded
+        ? sortedMatches
+        : sortedMatches.filter((m) => m.recommendation !== "exclude"),
+    [sortedMatches, showExcluded],
   );
 
   const recentApplications = useMemo(
@@ -3451,6 +3565,8 @@ export default function DashboardPage() {
                         onChange={(event) => {
                           setSelectedResumeId(event.target.value);
                           setResumeMatches(null);
+                          setScreeningRunId(null);
+                          setScreeningRunStatus(null);
                           setResumeMatchError("");
                           setResumeMatchNotice("");
                         }}
@@ -3611,11 +3727,18 @@ export default function DashboardPage() {
                   {resumeMatches && (
                     <div className="space-y-4">
                       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-4">
-                        <h3 className="font-bold text-slate-900">
-                          {matchingLoading
-                            ? "Previous resume match results"
-                            : "Resume match results"}
-                        </h3>
+                        <div>
+                          <h3 className="font-bold text-slate-900">
+                            {matchingLoading
+                              ? "Results so far"
+                              : "Resume match results"}
+                          </h3>
+                          {resumeMatches.resume_filename && (
+                            <p className="mt-0.5 text-xs text-slate-500">
+                              Matched against {resumeMatches.resume_filename}
+                            </p>
+                          )}
+                        </div>
                         <span className="text-sm text-slate-500">
                           {resumeMatches.items.length} of {resumeMatches.total} jobs screened
                         </span>
@@ -3628,7 +3751,20 @@ export default function DashboardPage() {
                         </p>
                       )}
 
-                      {resumeMatches.items.map((match) => (
+                      {excludedMatchCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowExcluded((open) => !open)}
+                          aria-pressed={showExcluded}
+                          className="text-sm font-semibold text-violet-700 underline underline-offset-2 hover:text-violet-900"
+                        >
+                          {showExcluded
+                            ? "Hide excluded roles"
+                            : `Show excluded roles (${excludedMatchCount})`}
+                        </button>
+                      )}
+
+                      {visibleMatches.map((match) => (
                         <ResumeMatchCard
                           key={match.id}
                           match={match}
