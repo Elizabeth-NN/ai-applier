@@ -100,6 +100,21 @@ async function apiRequest<T>(path: string, token: string): Promise<T> {
   return data as T;
 }
 
+async function fetchWithTimeout(url: string, init: RequestInit, ms = 15000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw new Error("The server took too long to respond.");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 type MyDocumentsProps = {
   onOpenEditor: (draftId?: number) => void;
 };
@@ -324,90 +339,82 @@ export default function MyDocuments({
     }
   }
 
-  async function handleResumeDelete(
-    resume: ApiResume,
-    isRetry = false,
-  ) {
-    if (
-      !isRetry &&
-      !window.confirm(
-        `Delete "${resume.original_filename}"? This cannot be undone.`,
-      )
-    ) {
-      return;
-    }
-
-    setResumeError("");
-    setResumeMessage("");
-    setResumeActionId(resume.id);
-
-    try {
-      const token = await getToken();
-      if (!token) {
-        throw new Error("Your session has expired. Please sign in again.");
-      }
-
-      const apiUrl = process.env.NEXT_PUBLIC_API_URL;
-      if (!apiUrl) {
-        throw new Error("NEXT_PUBLIC_API_URL is not configured.");
-      }
-
-      const response = await fetch(
-        `${apiUrl.replace(/\/$/, "")}/api/resumes/${resume.id}`,
-        {
-          method: "DELETE",
-          headers: { Authorization: `Bearer ${token}` },
-        },
-      );
-
-      // A retry may receive 404 if an earlier request completed but its
-      // response was lost. The resume is already gone in that case.
-      if (!response.ok && !(isRetry && response.status === 404)) {
-        const data = await response.json().catch(() => null);
-        throw new Error(
-          data && typeof data.detail === "string"
-            ? data.detail
-            : `Delete failed (${response.status}).`,
-        );
-      }
-
-      setResumes((current) =>
-        current.filter((item) => item.id !== resume.id),
-      );
-      setRetryDeleteIds((current) =>
-        current.filter((id) => id !== resume.id),
-      );
-      if (userId) {
-        writePendingResumeDeletions(
-          userId,
-          readPendingResumeDeletions(userId).filter(
-            (pending) => pending.id !== resume.id,
-          ),
-        );
-      }
-      setResumeMessage("Resume deleted.");
-    } catch (err) {
-      setRetryDeleteIds((current) =>
-        current.includes(resume.id) ? current : [...current, resume.id],
-      );
-      if (userId) {
-        const pending = readPendingResumeDeletions(userId);
-        writePendingResumeDeletions(
-          userId,
-          pending.some((item) => item.id === resume.id)
-            ? pending
-            : [...pending, resume],
-        );
-      }
-      setResumeError(
-        err instanceof Error
-          ? `${err.message} The resume is being kept here so you can retry deletion.`
-          : "Could not delete the resume. It is being kept here so you can retry.",
-      );
-    } finally {
-      setResumeActionId(null);
-    }
+  function finishResumeDelete(resumeId: number) {
+  setResumes((current) => current.filter((item) => item.id !== resumeId));
+  setRetryDeleteIds((current) => current.filter((id) => id !== resumeId));
+  if (userId) {
+    writePendingResumeDeletions(
+      userId,
+      readPendingResumeDeletions(userId).filter((p) => p.id !== resumeId),
+    );
   }
+  setResumeMessage("Resume deleted.");
+}
+
+async function handleResumeDelete(resume: ApiResume, isRetry = false) {
+  if (
+    !isRetry &&
+    !window.confirm(`Delete "${resume.original_filename}"? This cannot be undone.`)
+  ) {
+    return;
+  }
+
+  setResumeError("");
+  setResumeMessage("");
+  setResumeActionId(resume.id);
+
+  try {
+    const token = await getToken();
+    if (!token) throw new Error("Your session has expired. Please sign in again.");
+
+    const apiUrl = process.env.NEXT_PUBLIC_API_URL;
+    if (!apiUrl) throw new Error("NEXT_PUBLIC_API_URL is not configured.");
+    const base = apiUrl.replace(/\/$/, "");
+
+    // Retry shortcut: the earlier request may have succeeded after we gave up.
+    if (isRetry) {
+      const current = await apiRequest<ApiResume[]>("/api/resumes", token);
+      if (!current.some((r) => r.id === resume.id)) {
+        finishResumeDelete(resume.id);
+        return;
+      }
+    }
+
+    const response = await fetchWithTimeout(`${base}/api/resumes/${resume.id}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+
+    if (!response.ok && !(isRetry && response.status === 404)) {
+      const data = await response.json().catch(() => null);
+      throw new Error(
+        data && typeof data.detail === "string"
+          ? data.detail
+          : `Delete failed (${response.status}).`,
+      );
+    }
+
+    finishResumeDelete(resume.id);
+  } catch (err) {
+    setRetryDeleteIds((current) =>
+      current.includes(resume.id) ? current : [...current, resume.id],
+    );
+    if (userId) {
+      const pending = readPendingResumeDeletions(userId);
+      writePendingResumeDeletions(
+        userId,
+        pending.some((item) => item.id === resume.id) ? pending : [...pending, resume],
+      );
+    }
+    setResumeError(
+      err instanceof Error
+        ? `${err.message} The resume is being kept here so you can retry deletion.`
+        : "Could not delete the resume. It is being kept here so you can retry.",
+    );
+  } finally {
+    setResumeActionId(null);
+  }
+}
 
   if (!isLoaded || (isSignedIn && loading)) {
     return (
