@@ -3,6 +3,7 @@
 import {
   useCallback,
   useEffect,
+  useRef,
   useMemo,
   useState,
   type FormEvent,
@@ -1650,16 +1651,27 @@ export default function DashboardPage() {
   const [resumeMatchError, setResumeMatchError] = useState("");
   const [resumeMatchNotice, setResumeMatchNotice] = useState("");
 
+  // Latest resume values for the screening poller. Held in refs so that
+  // changing the selected resume or reloading resumes does not restart the
+  // polling loop (which would fire an immediate extra request each time).
+  const resumesRef = useRef<ApiResume[]>(resumes);
+  const selectedResumeIdRef = useRef(selectedResumeId);
+
+  useEffect(() => {
+    resumesRef.current = resumes;
+    selectedResumeIdRef.current = selectedResumeId;
+  }, [resumes, selectedResumeId]);
+
   /* ---- Candidate profile autofill ---- */
-const [profileFillLoading, setProfileFillLoading] = useState<
-  "" | "preview" | "fill"
->("");
-const [profilePreview, setProfilePreview] =
-  useState<ParsedResumeFields | null>(null);
-const [overwriteProfile, setOverwriteProfile] = useState(false);
-const [profileFillError, setProfileFillError] = useState("");
-const [profileFillNotice, setProfileFillNotice] = useState("");
-const [profileRefreshKey, setProfileRefreshKey] = useState(0);
+  const [profileFillLoading, setProfileFillLoading] = useState<
+    "" | "preview" | "fill"
+  >("");
+  const [profilePreview, setProfilePreview] =
+    useState<ParsedResumeFields | null>(null);
+  const [overwriteProfile, setOverwriteProfile] = useState(false);
+  const [profileFillError, setProfileFillError] = useState("");
+  const [profileFillNotice, setProfileFillNotice] = useState("");
+  const [profileRefreshKey, setProfileRefreshKey] = useState(0);
 
   /* ---- Applications ---- */
   const [applications, setApplications] = useState<ApiApplication[]>([]);
@@ -1863,11 +1875,15 @@ const [profileRefreshKey, setProfileRefreshKey] = useState(0);
   }, [isLoaded, isSignedIn, user?.id]);
 
   // Poll durable screening status and load the results already persisted by the worker.
+  // Only depends on the run itself: resume info is read from refs, and the
+  // (large) results page is only re-fetched when the processed count changes
+  // or the run finishes.
   useEffect(() => {
     if (!screeningRunId || !isLoaded || !isSignedIn) return;
 
     let cancelled = false;
     let timeout: ReturnType<typeof setTimeout>;
+    let lastProcessed = -1;
 
     async function pollScreeningRun() {
       try {
@@ -1882,46 +1898,52 @@ const [profileRefreshKey, setProfileRefreshKey] = useState(0);
         if (cancelled) return;
         setScreeningRunStatus(status);
 
-        const params = new URLSearchParams({
-          skip: "0",
-          limit: "100",
-        });
-        const page = await apiRequest<JobScreeningResultsPage>(
-          `/api/jobs/screen/runs/${screeningRunId}/results?${params.toString()}`,
-          token,
-        );
+        const active = status.status === "queued" || status.status === "running";
 
-        if (cancelled) return;
-
-        const resumeId = status.resume_id ?? Number(selectedResumeId);
-        const resumeFilename =
-          resumes.find((resume) => resume.id === resumeId)?.original_filename;
-
-        setResumeMatches((current) => {
-          const existingItems =
-            current?.run_id === page.run_id ? current.items : [];
-          const mergedItems = new Map(
-            existingItems.map((item) => [item.id, item]),
+        if (status.processed_count !== lastProcessed || !active) {
+          const params = new URLSearchParams({
+            skip: "0",
+            limit: "100",
+          });
+          const page = await apiRequest<JobScreeningResultsPage>(
+            `/api/jobs/screen/runs/${screeningRunId}/results?${params.toString()}`,
+            token,
           );
 
-          for (const item of page.items) {
-            mergedItems.set(item.id, item);
-          }
+          if (cancelled) return;
 
-          return {
-            run_id: page.run_id,
-            resume_id: resumeId,
-            resume_filename: resumeFilename,
-            items: Array.from(mergedItems.values()).sort(
-              (a, b) => a.id - b.id,
-            ),
-            total: page.total,
-            skip: 0,
-            limit: page.limit,
-          };
-        });
+          lastProcessed = status.processed_count;
 
-        const active = status.status === "queued" || status.status === "running";
+          const resumeId =
+            status.resume_id ?? Number(selectedResumeIdRef.current);
+          const resumeFilename = resumesRef.current.find(
+            (resume) => resume.id === resumeId,
+          )?.original_filename;
+
+          setResumeMatches((current) => {
+            const existingItems =
+              current?.run_id === page.run_id ? current.items : [];
+            const mergedItems = new Map(
+              existingItems.map((item) => [item.id, item]),
+            );
+
+            for (const item of page.items) {
+              mergedItems.set(item.id, item);
+            }
+
+            return {
+              run_id: page.run_id,
+              resume_id: resumeId,
+              resume_filename: resumeFilename,
+              items: Array.from(mergedItems.values()).sort(
+                (a, b) => a.id - b.id,
+              ),
+              total: page.total,
+              skip: 0,
+              limit: page.limit,
+            };
+          });
+        }
 
         if (active) {
           setMatchingLoading(true);
@@ -1967,7 +1989,7 @@ const [profileRefreshKey, setProfileRefreshKey] = useState(0);
       cancelled = true;
       clearTimeout(timeout);
     };
-  }, [screeningRunId, isLoaded, isSignedIn, getToken, resumes, selectedResumeId, user?.id]);
+  }, [screeningRunId, isLoaded, isSignedIn, getToken, user?.id]);
 
   // Total number of listings, independent of any filters (for the dashboard).
   useEffect(() => {
@@ -2663,7 +2685,7 @@ const [profileRefreshKey, setProfileRefreshKey] = useState(0);
     }
   }
 
-    async function importHimalayas() {
+  async function importHimalayas() {
     if (isImportingHimalayas) return;
 
     setIsImportingHimalayas(true);
