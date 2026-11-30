@@ -9,6 +9,7 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
     func,
+    Index,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -80,3 +81,13 @@ class AutomationScreeningResult(Base):
         server_default=func.now(),
         nullable=False,
     )
+
+Index(
+    "ix_asr_run_rank",
+    AutomationScreeningResult.run_id,
+    AutomationScreeningResult.user_id,
+    AutomationScreeningResult.ranking_score.desc(),
+    AutomationScreeningResult.match_score.desc(),
+    AutomationScreeningResult.job_created_at.desc(),
+    AutomationScreeningResult.job_id.desc(),
+)
