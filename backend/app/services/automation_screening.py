@@ -52,23 +52,28 @@ def save_screening_results(
     if len(job_ids) != len(set(job_ids)):
         raise ValueError("A batch cannot contain duplicate job results.")
 
-    jobs_by_id = {
-        job.id: job
-        for job in db.scalars(
-            select(Job).where(Job.id.in_(job_ids))
+    # Only created_at is needed, so avoid loading whole Job rows (their
+    # descriptions are large).
+    job_created_by_id = {
+        job_id: created_at
+        for job_id, created_at in db.execute(
+            select(Job.id, Job.created_at).where(Job.id.in_(job_ids))
         ).all()
     }
-    missing_jobs = set(job_ids) - set(jobs_by_id)
+    missing_jobs = set(job_ids) - set(job_created_by_id)
 
     if missing_jobs:
         raise ValueError(
             f"Screening results reference missing jobs: {sorted(missing_jobs)}"
         )
 
+    # The stored result JSON is replaced, never read, so do not load it.
     existing_results = {
         item.job_id: item
         for item in db.scalars(
-            select(AutomationScreeningResult).where(
+            select(AutomationScreeningResult)
+            .options(defer(AutomationScreeningResult.result))
+            .where(
                 AutomationScreeningResult.run_id == run_id,
                 AutomationScreeningResult.job_id.in_(job_ids),
             )
@@ -103,7 +108,7 @@ def save_screening_results(
                 if profile_match_score is not None
                 else match_score
             )
-            job_created_at = jobs_by_id[job_id].created_at
+            job_created_at = job_created_by_id[job_id]
 
             existing = existing_results.get(job_id)
 

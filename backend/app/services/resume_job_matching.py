@@ -621,7 +621,7 @@ def prepare_resume_section_features(
 
     for section in RESUME_EVIDENCE_SECTIONS:
         entries = structured_resume.get(section, [])
-        section_text = "\\n".join(
+        section_text = "\n".join(
             str(entry.get("text", ""))
             for entry in entries
             if isinstance(entry, Mapping)
@@ -690,7 +690,7 @@ def prepare_candidate_profile_section_features(
 
     skills = profile.get("skills", [])
     if isinstance(skills, list):
-        section_text["skills"] = "\\n".join(
+        section_text["skills"] = "\n".join(
             value for value in skills if isinstance(value, str)
         )
     else:
@@ -715,13 +715,13 @@ def prepare_candidate_profile_section_features(
                             item for item in value if isinstance(item, str)
                         )
 
-        section_text[section] = "\\n".join(values)
+        section_text[section] = "\n".join(values)
 
     summary_values = (
         profile.get("headline"),
         profile.get("professional_summary"),
     )
-    section_text["summary"] = "\\n".join(
+    section_text["summary"] = "\n".join(
         value for value in summary_values if isinstance(value, str)
     )
 
