@@ -36,7 +36,7 @@ HEARTBEAT_SECONDS = 30
 HEARTBEAT_RETRY_SECONDS = 5
 HIMALAYAS_RATE_LIMIT_RETRY_SECONDS = 900
 SCREENING_BATCH_SIZE = 100
-SCREENING_MAX_BATCHES_PER_TASK = 2
+SCREENING_MAX_BATCHES_PER_TASK = 1000  
 
 
 def _utc_now() -> datetime:
@@ -206,6 +206,18 @@ def process_screening_task(
             context=context,
             last_job_id=last_job_id,
             batch_size=SCREENING_BATCH_SIZE,
+        )
+
+        t0 = time.perf_counter()
+        items = score_durable_screening_batch(...)          # existing call
+        t1 = time.perf_counter()
+        # ... existing screen_job / model_validate loop ...
+        t2 = time.perf_counter()
+        save_screening_results(...)                         # existing call
+        t3 = time.perf_counter()
+        logger.info(
+            "screening batch of %d: score=%.2fs screen=%.2fs save=%.2fs",
+            len(items), t1 - t0, t2 - t1, t3 - t2,
         )
 
         if not items:
