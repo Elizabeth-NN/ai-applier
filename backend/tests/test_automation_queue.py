@@ -225,8 +225,6 @@ def test_claim_next_task_assigns_lease_and_increments_attempts(db):
 def test_claim_next_task_skips_tasks_from_cancelled_runs(db):
     cancelled_run, _ = create_run(db, key="cancelled-run")
     active_run, _ = create_run(db, key="active-run")
-    cancelled_run.status = "cancelled"
-    db.commit()
 
     cancelled_task, _ = enqueue_automation_task(
         db,
@@ -243,12 +241,16 @@ def test_claim_next_task_skips_tasks_from_cancelled_runs(db):
         idempotency_key="active-task",
     )
 
+    cancelled_run.status = "cancelled"
+    db.commit()
+
     claimed = claim_next_task(db, worker_id="worker-1")
 
     assert claimed is not None
     assert claimed.id == active_task.id
     assert claimed.id != cancelled_task.id
     assert cancelled_task.status == "queued"
+
 
 
 def test_claim_next_task_returns_oldest_available_task(db):

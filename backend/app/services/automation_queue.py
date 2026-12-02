@@ -169,8 +169,6 @@ def claim_next_task(
 ) -> AutomationTask | None:
     """Atomically claim the oldest available queued task."""
 
-    from datetime import timedelta, timezone
-
     if not worker_id.strip():
         raise ValueError("worker_id cannot be empty.")
 
@@ -182,46 +180,78 @@ def claim_next_task(
 
     claimed_at = now or datetime.now(timezone.utc)
 
-    statement = (
-        select(AutomationTask)
-        .join(AutomationRun, AutomationTask.run_id == AutomationRun.id)
-        .where(
-            AutomationTask.status == "queued",
-            AutomationTask.available_at <= claimed_at,
-            AutomationTask.attempts < AutomationTask.max_attempts,
-            AutomationRun.status.in_(("queued", "running")),
-        )
-        .order_by(
-            AutomationTask.available_at.asc(),
-            AutomationTask.id.asc(),
-        )
-        .limit(1)
-        .with_for_update(skip_locked=True)
-    )
-
     try:
-        task = db.scalar(statement)
+        while True:
+            candidate = db.execute(
+                select(AutomationTask.id, AutomationTask.run_id)
+                .join(
+                    AutomationRun,
+                    AutomationTask.run_id == AutomationRun.id,
+                )
+                .where(
+                    AutomationTask.status == "queued",
+                    AutomationTask.available_at <= claimed_at,
+                    AutomationTask.attempts < AutomationTask.max_attempts,
+                    AutomationRun.status.in_(("queued", "running")),
+                )
+                .order_by(
+                    AutomationTask.available_at.asc(),
+                    AutomationTask.id.asc(),
+                )
+                .limit(1)
+            ).first()
 
-        if task is None:
-            db.rollback()
-            return None
+            if candidate is None:
+                db.rollback()
+                return None
 
-        task.status = "running"
-        task.attempts += 1
-        task.locked_by = worker_id
-        task.locked_until = claimed_at + timedelta(seconds=lease_seconds)
+            task_id, run_id = candidate
 
-        if task.started_at is None:
-            task.started_at = claimed_at
+            # Always lock the parent run before its task. Cancellation and
+            # task enqueueing use the same lock order.
+            run = db.scalar(
+                select(AutomationRun)
+                .where(AutomationRun.id == run_id)
+                .with_for_update()
+            )
 
-        db.commit()
-        db.refresh(task)
-        return task
+            if run is None or run.status not in {"queued", "running"}:
+                db.rollback()
+                continue
+
+            task = db.scalar(
+                select(AutomationTask)
+                .where(
+                    AutomationTask.id == task_id,
+                    AutomationTask.run_id == run_id,
+                    AutomationTask.status == "queued",
+                    AutomationTask.available_at <= claimed_at,
+                    AutomationTask.attempts < AutomationTask.max_attempts,
+                )
+                .with_for_update(skip_locked=True)
+            )
+
+            if task is None:
+                db.rollback()
+                continue
+
+            task.status = "running"
+            task.attempts += 1
+            task.locked_by = worker_id
+            task.locked_until = claimed_at + timedelta(
+                seconds=lease_seconds
+            )
+
+            if task.started_at is None:
+                task.started_at = claimed_at
+
+            db.commit()
+            db.refresh(task)
+            return task
 
     except Exception:
         db.rollback()
         raise
-
 
 
 def _utc_datetime(value: datetime) -> datetime:
