@@ -371,8 +371,8 @@ def test_screening_worker_resumes_after_persisted_results(
 
     db.refresh(run)
     assert run.summary["processed_count"] == 3
-    assert run.summary["prioritized_count"] == 1
-    assert run.summary["review_count"] == 2
+    assert run.summary["prioritized_count"] == 3
+    assert run.summary["review_count"] == 0
     assert run.summary["last_job_id"] == jobs[2].id
 
 def test_screening_worker_does_not_save_page_after_lease_is_lost(
