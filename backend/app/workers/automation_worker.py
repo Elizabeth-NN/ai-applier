@@ -466,7 +466,11 @@ def _heartbeat(
 def _reconcile_run(db: Session, run_id: int) -> None:
     """Derive a run's status from all its tasks."""
     run = db.get(AutomationRun, run_id)
-    if run is None:
+    if run is None or run.status in {
+        "cancelled",
+        "succeeded",
+        "failed",
+    }:
         return
 
     tasks = db.scalars(
