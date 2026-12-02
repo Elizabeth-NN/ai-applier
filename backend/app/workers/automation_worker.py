@@ -36,7 +36,7 @@ HEARTBEAT_SECONDS = 30
 HEARTBEAT_RETRY_SECONDS = 5
 HIMALAYAS_RATE_LIMIT_RETRY_SECONDS = 900
 SCREENING_BATCH_SIZE = 100
-SCREENING_MAX_BATCHES_PER_TASK = 1000  
+SCREENING_MAX_BATCHES_PER_TASK = 2  
 
 
 def _utc_now() -> datetime:
@@ -197,7 +197,10 @@ def process_screening_task(
 
     batches_processed = 0
 
-    while batches_processed < SCREENING_MAX_BATCHES_PER_TASK:
+    while (
+        batches_processed < SCREENING_MAX_BATCHES_PER_TASK
+        and processed < expected_total
+    ):
         if lease_lost is not None and lease_lost.is_set():
             raise RuntimeError("Task lease was lost during screening.")
 
