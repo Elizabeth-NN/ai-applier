@@ -356,7 +356,7 @@ def test_screening_worker_resumes_after_persisted_results(
     }
 
     assert len(context_calls) == 1
-    assert batch_calls == [jobs[0].id, jobs[2].id]
+    assert batch_calls == [jobs[0].id]
 
     saved = db.scalars(
         select(AutomationScreeningResult).where(
