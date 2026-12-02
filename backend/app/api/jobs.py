@@ -900,6 +900,89 @@ def start_job_screening(
         "resume_id": resume.id,
     }
 
+@router.post("/screen/runs/{run_id}/cancel")
+def cancel_job_screening_run(
+    run_id: int,
+    user_id: CurrentUser,
+    db: Session = Depends(get_db),
+):
+    """Cancel a queued screening run without deleting its saved results."""
+    run = db.scalar(
+        select(AutomationRun)
+        .where(
+            AutomationRun.id == run_id,
+            AutomationRun.user_id == user_id,
+            AutomationRun.pipeline_type == "job_screening",
+        )
+        .with_for_update()
+    )
+
+    if run is None:
+        raise HTTPException(status_code=404, detail="Screening run not found")
+
+    if run.status == "cancelled":
+        tasks = db.scalars(
+            select(AutomationTask).where(
+                AutomationTask.run_id == run.id,
+                AutomationTask.task_type == "screen_jobs",
+            )
+        ).all()
+        return {
+            "run_id": run.id,
+            "status": run.status,
+            "cancelled_task_count": sum(
+                task.status == "cancelled" for task in tasks
+            ),
+        }
+
+    if run.status not in {"queued", "running"}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot cancel a screening run with status '{run.status}'.",
+        )
+
+    tasks = db.scalars(
+        select(AutomationTask)
+        .where(
+            AutomationTask.run_id == run.id,
+            AutomationTask.user_id == user_id,
+            AutomationTask.task_type == "screen_jobs",
+        )
+        .with_for_update()
+    ).all()
+
+    if any(task.status == "running" for task in tasks):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="The screening task is still running. Try cancelling again after it stops.",
+        )
+
+    cancelled_at = datetime.now(timezone.utc)
+    cancelled_count = 0
+
+    for task in tasks:
+        if task.status == "queued":
+            task.status = "cancelled"
+            task.completed_at = cancelled_at
+            cancelled_count += 1
+
+    run.status = "cancelled"
+    run.finished_at = cancelled_at
+    run.error_summary = None
+
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+    return {
+        "run_id": run.id,
+        "status": run.status,
+        "cancelled_task_count": cancelled_count,
+    }
+
+
 @router.get(
     "/screen/runs/{run_id}",
     response_model=JobScreeningRunStatus,
