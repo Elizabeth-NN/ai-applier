@@ -9,6 +9,8 @@ from app.core.auth import require_admin, require_user
 from app.db.dependencies import get_db
 from app.db.session import Base
 from app.main import app
+from app.models.automation_run import AutomationRun
+from app.models.automation_task import AutomationTask
 from app.models.job import Job
 
 
@@ -2046,6 +2048,76 @@ def test_screening_run_status_returns_owned_progress_and_task(
     assert data["task_attempts"] == 1
     assert data["task_max_attempts"] == 3
     assert data["error_message"] is None
+
+
+def test_cancel_queued_screening_run_preserves_saved_results(job_context):
+    app.dependency_overrides[require_user] = lambda: "user_screening"
+    run_id = create_screening_run_with_results(job_context)
+
+    db = job_context.testing_session()
+    try:
+        run = db.get(AutomationRun, run_id)
+        task = db.query(AutomationTask).filter_by(run_id=run_id).one()
+        run.status = "queued"
+        task.status = "queued"
+        task.locked_by = None
+        task.locked_until = None
+        db.commit()
+    finally:
+        db.close()
+
+    response = job_context.post(
+        f"/api/jobs/screen/runs/{run_id}/cancel"
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "run_id": run_id,
+        "status": "cancelled",
+        "cancelled_task_count": 1,
+    }
+
+    status_response = job_context.get(
+        f"/api/jobs/screen/runs/{run_id}"
+    )
+    results_response = job_context.get(
+        f"/api/jobs/screen/runs/{run_id}/results"
+    )
+
+    assert status_response.status_code == 200
+    assert status_response.json()["status"] == "cancelled"
+    assert status_response.json()["task_status"] == "cancelled"
+    assert results_response.status_code == 200
+    assert results_response.json()["total"] == 2
+
+
+def test_cancel_screening_run_rejects_running_task(job_context):
+    app.dependency_overrides[require_user] = lambda: "user_screening"
+    run_id = create_screening_run_with_results(job_context)
+
+    response = job_context.post(
+        f"/api/jobs/screen/runs/{run_id}/cancel"
+    )
+
+    assert response.status_code == 409
+    assert "still running" in response.json()["detail"]
+
+    status_response = job_context.get(
+        f"/api/jobs/screen/runs/{run_id}"
+    )
+    assert status_response.json()["status"] == "running"
+    assert status_response.json()["task_status"] == "running"
+
+
+def test_cancel_screening_run_is_hidden_from_other_users(job_context):
+    run_id = create_screening_run_with_results(job_context)
+    app.dependency_overrides[require_user] = lambda: "another_user"
+
+    response = job_context.post(
+        f"/api/jobs/screen/runs/{run_id}/cancel"
+    )
+
+    assert response.status_code == 404
 
 
 def test_screening_run_results_support_pagination(job_context):
