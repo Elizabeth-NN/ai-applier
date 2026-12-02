@@ -201,15 +201,13 @@ def process_screening_task(
         if lease_lost is not None and lease_lost.is_set():
             raise RuntimeError("Task lease was lost during screening.")
 
+        t0 = time.perf_counter()
         items = score_durable_screening_batch(
             db,
             context=context,
             last_job_id=last_job_id,
             batch_size=SCREENING_BATCH_SIZE,
         )
-
-        t0 = time.perf_counter()
-        items = score_durable_screening_batch(...)          # existing call
         t1 = time.perf_counter()
         # ... existing screen_job / model_validate loop ...
         t2 = time.perf_counter()
