@@ -177,10 +177,12 @@ def claim_next_task(
 
     statement = (
         select(AutomationTask)
+        .join(AutomationRun, AutomationTask.run_id == AutomationRun.id)
         .where(
             AutomationTask.status == "queued",
             AutomationTask.available_at <= claimed_at,
             AutomationTask.attempts < AutomationTask.max_attempts,
+            AutomationRun.status.in_(("queued", "running")),
         )
         .order_by(
             AutomationTask.available_at.asc(),
