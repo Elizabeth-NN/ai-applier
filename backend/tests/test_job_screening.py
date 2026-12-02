@@ -62,7 +62,7 @@ def test_excludes_confirmed_disqualifiers(overrides, dimension, expected):
     assert result[dimension] == expected
 
 
-def test_unknown_eligibility_and_listing_require_review():
+def test_unknown_eligibility_and_listing_add_warnings():
     result = screen_job(
         base_job(
             eligibility_status="unknown",
@@ -71,20 +71,47 @@ def test_unknown_eligibility_and_listing_require_review():
         )
     )
 
-    assert result["recommendation"] == "review"
+    assert result["recommendation"] == "prioritize"
     assert result["kenya_eligibility"] == "unknown"
     assert result["listing_status"] == "unknown"
     assert any("Kenya" in reason for reason in result["reasons"])
+    assert any("active status" in reason for reason in result["reasons"])
 
 
-def test_unknown_remote_type_does_not_become_a_disqualifier():
+def test_unknown_remote_type_adds_warning_without_blocking_priority():
     result = screen_job(
         base_job(remote_type=None),
         {"work_preferences": {"remote": True}},
     )
 
-    assert result["recommendation"] == "review"
+    assert result["recommendation"] == "prioritize"
     assert result["remote_fit"] == "unknown"
+    assert any("work arrangement needs verification" in reason
+               for reason in result["reasons"])
+
+
+def test_unknown_employment_type_adds_warning_without_blocking_priority():
+    result = screen_job(
+        base_job(employment_type=None),
+        {"work_preferences": {"employment_type": ["full-time"]}},
+    )
+
+    assert result["employment_fit"] == "unknown"
+    assert result["recommendation"] == "prioritize"
+    assert any("employment type needs verification" in reason
+               for reason in result["reasons"])
+
+
+def test_unknown_experience_level_adds_warning_without_blocking_priority():
+    result = screen_job(
+        base_job(title="Python Developer"),
+        {"target_roles": ["Python"]},
+    )
+
+    assert result["experience_fit"] == "unknown"
+    assert result["recommendation"] == "prioritize"
+    assert any("experience level could not be established" in reason
+               for reason in result["reasons"])
 
 
 def test_remote_preference_mismatch_requires_review_not_exclusion():

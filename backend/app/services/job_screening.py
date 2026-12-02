@@ -282,9 +282,20 @@ def screen_job(
             "The listing's active status has not been verified."
         )
 
+    # Unknown information is surfaced as a warning, not treated as a
+    # confirmed mismatch. Review is reserved for actual fit concerns.
+    review_required = (
+        role_alignment != "aligned"
+        or experience_fit == "mismatch"
+        or remote_fit == "mismatch"
+        or employment_fit == "mismatch"
+        or kenya_eligibility == "conflicting_evidence"
+        or _is_future_or_pipeline_position(job)
+    )
+
     if exclusions:
         recommendation = "exclude"
-    elif review_reasons:
+    elif review_required:
         recommendation = "review"
     else:
         recommendation = "prioritize"
