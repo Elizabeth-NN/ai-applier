@@ -94,12 +94,19 @@ def enqueue_automation_task(
     if max_attempts < 1:
         raise ValueError("max_attempts must be at least 1.")
 
-    run = db.get(AutomationRun, run_id)
+    run = db.scalar(
+        select(AutomationRun)
+        .where(AutomationRun.id == run_id)
+        .with_for_update()
+    )
     if run is None:
         raise ValueError("Automation run does not exist.")
 
     if run.user_id != user_id:
         raise ValueError("Task ownership must match its automation run.")
+
+    if run.status not in {"queued", "running"}:
+        raise ValueError("Cannot enqueue a task for a terminal automation run.")
 
     existing = db.scalar(
         select(AutomationTask).where(
