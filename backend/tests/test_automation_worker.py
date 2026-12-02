@@ -179,8 +179,8 @@ def test_screening_worker_persists_results_and_updates_run_summary(
         "resume_id": resume.id,
         "total": 2,
         "processed_count": 2,
-        "prioritized_count": 0,
-        "review_count": 2,
+        "prioritized_count": 2,
+        "review_count": 0,
         "excluded_count": 0,
     }
 
@@ -208,7 +208,7 @@ def test_screening_worker_persists_results_and_updates_run_summary(
     for row in saved:
         assert row.user_id == "user-1"
         assert row.resume_id == resume.id
-        assert row.result["recommendation"] == "review"
+        assert row.result["recommendation"] == "prioritize"
         assert row.result["match_score"] == 75
 
     db.refresh(run)
@@ -217,7 +217,7 @@ def test_screening_worker_persists_results_and_updates_run_summary(
     assert run.summary["resume_id"] == resume.id
     assert run.summary["expected_total"] == 2
     assert run.summary["processed_count"] == 2
-    assert run.summary["review_count"] == 2
+    assert run.summary["prioritized_count"] == 2
     assert run.summary["phase"] == "completed"
 
 def test_screening_worker_queues_successor_after_two_batches(
@@ -261,7 +261,7 @@ def test_screening_worker_queues_successor_after_two_batches(
 
     assert result["total"] == 201
     assert result["processed_count"] == 200
-    assert result["review_count"] == 200
+    assert result["prioritized_count"] == 200
     assert result["successor_task_id"] is not None
 
     saved = db.scalars(
@@ -350,8 +350,8 @@ def test_screening_worker_resumes_after_persisted_results(
         "resume_id": resume.id,
         "total": 3,
         "processed_count": 3,
-        "prioritized_count": 1,
-        "review_count": 2,
+        "prioritized_count": 3,
+        "review_count": 0,
         "excluded_count": 0,
     }
 

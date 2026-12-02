@@ -504,7 +504,7 @@ def test_screen_prioritizes_eligible_active_junior_remote_role(match_context):
     assert "storage_key" not in item
 
 
-def test_screen_reviews_unknown_kenya_eligibility(match_context):
+def test_screen_prioritizes_strong_role_with_unknown_kenya_eligibility(match_context):
     resume_id = create_resume(match_context)
     create_candidate_profile(
         match_context,
@@ -525,7 +525,7 @@ def test_screen_reviews_unknown_kenya_eligibility(match_context):
 
     assert response.status_code == 200, response.text
     item = response.json()["items"][0]
-    assert item["recommendation"] == "review"
+    assert item["recommendation"] == "prioritize"
     assert item["kenya_eligibility"] == "unknown"
     assert any("Kenya" in reason for reason in item["reasons"])
 
