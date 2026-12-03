@@ -162,6 +162,27 @@ def normalize_job(raw: dict) -> dict:
     else:
         location = None
 
+    raw_timezone_restrictions = raw.get("timezoneRestrictions")
+    timezone_restrictions = None
+
+    if raw_timezone_restrictions is not None:
+        if not isinstance(raw_timezone_restrictions, list):
+            raise HimalayasAPIError(
+                "Job has invalid timezoneRestrictions"
+            )
+
+        timezone_restrictions = []
+        for offset in raw_timezone_restrictions:
+            if (
+                isinstance(offset, bool)
+                or not isinstance(offset, (int, float))
+                or not math.isfinite(offset)
+            ):
+                raise HimalayasAPIError(
+                    "Job has invalid timezoneRestrictions"
+                )
+            timezone_restrictions.append(offset)
+
     employment_type = _optional_text(raw, "employmentType")
     description = _optional_text(raw, "description")
     excerpt = _optional_text(raw, "excerpt")
@@ -181,6 +202,7 @@ def normalize_job(raw: dict) -> dict:
         "source_job_id": guid,
         "remote_type": "remote",
         "eligible_countries": eligible_countries,
+        "timezone_restrictions": timezone_restrictions,
         "eligibility_status": "unknown",
         "listing_status": "unknown",
         "published_at": _published_at(raw),

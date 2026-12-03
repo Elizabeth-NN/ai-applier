@@ -52,6 +52,10 @@ class Job(Base):
     eligible_countries: Mapped[list[str] | None] = mapped_column(
         JSON, nullable=True
     )
+    # Source-provided accepted UTC offsets; metadata only, not a screening rule.
+    timezone_restrictions: Mapped[list[float] | None] = mapped_column(
+        JSON, nullable=True
+    )
     eligibility_status: Mapped[str] = mapped_column(
         String(30),
         nullable=False,
