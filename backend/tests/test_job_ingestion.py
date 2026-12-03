@@ -220,6 +220,7 @@ def incoming_himalayas_job(title="Remote Python Developer", expires_at=None):
         ),
         "remote_type": "remote",
         "eligible_countries": None,
+        "timezone_restrictions": [-5, -4],
         "eligibility_status": "unknown",
         "listing_status": "unknown",
         "published_at": None,
@@ -244,6 +245,7 @@ def test_himalayas_ingestion_inserts_active_job(db_session, monkeypatch):
     assert job is not None
     assert job.source_url == fields["source_url"]
     assert job.source_job_id == fields["source_job_id"]
+    assert job.timezone_restrictions == [-5, -4]
     assert job.expires_at is not None
 
 
@@ -827,3 +829,50 @@ def test_manual_himalayas_batch_rejects_automation_owned_cursor(
     assert state.automation_run_id == run.id
     assert state.status == "running"
     assert state.pages_fetched == 0
+
+
+
+def test_himalayas_ingestion_updates_timezone_restrictions(
+    db_session, monkeypatch
+):
+    fields = incoming_himalayas_job()
+    existing = Job(**fields)
+    db_session.add(existing)
+    db_session.commit()
+
+    incoming = incoming_himalayas_job(title="Refreshed Developer")
+    incoming["timezone_restrictions"] = [1, 2, 3.5]
+    monkeypatch.setattr(
+        job_ingestion,
+        "fetch_himalayas_jobs",
+        lambda: [incoming],
+    )
+
+    result = job_ingestion.ingest_himalayas_jobs(db_session)
+    db_session.refresh(existing)
+
+    assert result["updated"] == 1
+    assert existing.timezone_restrictions == [1, 2, 3.5]
+
+
+def test_himalayas_ingestion_preserves_timezone_when_incoming_value_unknown(
+    db_session, monkeypatch
+):
+    fields = incoming_himalayas_job()
+    existing = Job(**fields)
+    db_session.add(existing)
+    db_session.commit()
+
+    incoming = incoming_himalayas_job(title="Refreshed Developer")
+    incoming["timezone_restrictions"] = None
+    monkeypatch.setattr(
+        job_ingestion,
+        "fetch_himalayas_jobs",
+        lambda: [incoming],
+    )
+
+    result = job_ingestion.ingest_himalayas_jobs(db_session)
+    db_session.refresh(existing)
+
+    assert result["updated"] == 1
+    assert existing.timezone_restrictions == [-5, -4]

@@ -17,6 +17,7 @@ def sample_job(job_id="https://himalayas.app/companies/example/jobs/python-dev")
         "applicationLink": "https://himalayas.app/jobs/apply/python-dev",
         "employmentType": "Full-time",
         "locationRestrictions": ["Kenya", "Uganda"],
+        "timezoneRestrictions": [-5, -4, -3.5],
         "description": "<p>Build backend services.</p>",
         "excerpt": "Build backend services.",
         "pubDate": 1792497600,
@@ -47,6 +48,7 @@ def test_normalize_job_maps_himalayas_fields():
     assert result["company"] == "Example Company"
     assert result["location"] == "Kenya, Uganda"
     assert result["eligible_countries"] == ["Kenya", "Uganda"]
+    assert result["timezone_restrictions"] == [-5, -4, -3.5]
     assert result["employment_type"] == "Full-time"
     assert result["remote_type"] == "remote"
     assert result["eligibility_status"] == "unknown"
@@ -324,3 +326,41 @@ def test_normalize_job_supports_documented_restriction_objects():
 
     assert result["location"] == "Kenya, Uganda"
     assert result["eligible_countries"] == ["Kenya", "Uganda"]
+
+
+
+def test_normalize_job_preserves_empty_timezone_restrictions():
+    raw = sample_job()
+    raw["timezoneRestrictions"] = []
+
+    result = normalize_job(raw)
+
+    assert result["timezone_restrictions"] == []
+
+
+def test_normalize_job_keeps_missing_timezone_restrictions_unknown():
+    raw = sample_job()
+    raw.pop("timezoneRestrictions")
+
+    result = normalize_job(raw)
+
+    assert result["timezone_restrictions"] is None
+
+
+@pytest.mark.parametrize(
+    "invalid_value",
+    [
+        "UTC-5",
+        [-5, "UTC-4"],
+        [True],
+        [float("nan")],
+        [float("inf")],
+        [{"offset": -5}],
+    ],
+)
+def test_normalize_job_rejects_invalid_timezone_restrictions(invalid_value):
+    raw = sample_job()
+    raw["timezoneRestrictions"] = invalid_value
+
+    with pytest.raises(HimalayasAPIError):
+        normalize_job(raw)
