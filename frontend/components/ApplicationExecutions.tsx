@@ -43,6 +43,15 @@ type CandidateAnswer = {
   updated_at: string;
 };
 
+type Campaign = {
+  id: number;
+  name: string;
+  status: "draft" | "active" | "paused" | "completed" | "archived";
+  target_applications: number;
+  starts_on: string;
+  deadline_on: string;
+};
+
 type ExecutionStatus =
   | "prepared"
   | "approved"
@@ -59,6 +68,7 @@ type ExtensionHandoff = {
 type ApplicationExecution = {
   id: number;
   application_id: number;
+  campaign_id: number | null;
   resume_id: number | null;
   cover_letter_draft_id: number | null;
   resume_filename_snapshot: string | null;
@@ -709,10 +719,12 @@ export default function ApplicationExecutions({ onNavigate }: Props) {
   const [selectedCandidateAnswerIds, setSelectedCandidateAnswerIds] =
     useState<number[]>([]);
   const [executions, setExecutions] = useState<ApplicationExecution[]>([]);
+  const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [jobsById, setJobsById] = useState<Record<number, JobSummary>>({});
   const jobsCache = useRef<Record<number, JobSummary>>({});
 
   const [applicationId, setApplicationId] = useState("");
+  const [campaignId, setCampaignId] = useState("");
   const [resumeId, setResumeId] = useState("");
   const [draftId, setDraftId] = useState("");
 
@@ -756,6 +768,7 @@ export default function ApplicationExecutions({ onNavigate }: Props) {
       loadedDrafts,
       loadedCandidateAnswers,
       loadedExecutions,
+      loadedCampaigns,
     ] = await Promise.all([
         apiRequest<Application[]>("/api/applications?limit=100", token),
         apiRequest<Resume[]>("/api/resumes", token),
@@ -768,6 +781,7 @@ export default function ApplicationExecutions({ onNavigate }: Props) {
           "/api/application-executions?limit=100",
           token,
         ),
+        apiRequest<Campaign[]>("/api/application-campaigns?limit=100", token),
       ]);
 
     // Look up job titles so people see "Backend Developer · Acme", not "Job #34".
@@ -807,6 +821,12 @@ export default function ApplicationExecutions({ onNavigate }: Props) {
       return current.filter((id) => approvedIds.has(id));
     });
     setExecutions(loadedExecutions);
+    setCampaigns(loadedCampaigns);
+    setCampaignId((current) =>
+      current && loadedCampaigns.some((campaign) => String(campaign.id) === current)
+        ? current
+        : "",
+    );
 
     const selectable = loadedApplications.filter(
       (item) => item.status !== "rejected",
@@ -970,7 +990,7 @@ export default function ApplicationExecutions({ onNavigate }: Props) {
       const selectedAnswerIds = [...selectedCandidateAnswerIds].sort(
         (a, b) => a - b,
       );
-      const signature = `${applicationId}:${resumeId}:${draftId}:${selectedAnswerIds.join(",")}`;
+      const signature = `${applicationId}:${campaignId}:${resumeId}:${draftId}:${selectedAnswerIds.join(",")}`;
       if (idempotency.current?.signature !== signature) {
         idempotency.current = { signature, key: crypto.randomUUID() };
       }
@@ -983,6 +1003,7 @@ export default function ApplicationExecutions({ onNavigate }: Props) {
           headers: { "Idempotency-Key": idempotency.current.key },
           body: JSON.stringify({
             application_id: Number(applicationId),
+            campaign_id: campaignId ? Number(campaignId) : null,
             resume_id: Number(resumeId),
             cover_letter_draft_id: draftId ? Number(draftId) : null,
             candidate_answer_ids: selectedAnswerIds,
@@ -1317,6 +1338,23 @@ export default function ApplicationExecutions({ onNavigate }: Props) {
                 Preparing again creates a new snapshot.
               </p>
             )}
+
+            <label className="block text-sm font-semibold text-slate-700">
+              Campaign (optional)
+              <select
+                value={campaignId}
+                onChange={(event) => setCampaignId(event.target.value)}
+                disabled={saving}
+                className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 font-normal"
+              >
+                <option value="">No campaign linked</option>
+                {campaigns.map((campaign) => (
+                  <option key={campaign.id} value={campaign.id}>
+                    {campaign.name} ({campaign.status})
+                  </option>
+                ))}
+              </select>
+            </label>
 
             <label className="block text-sm font-semibold text-slate-700">
               Resume
