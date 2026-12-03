@@ -114,6 +114,11 @@ export default function ApplicationCampaigns() {
   const [loading, setLoading] = useState(true);
   const [loadingProgress, setLoadingProgress] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [editName, setEditName] = useState("");
+  const [editTarget, setEditTarget] = useState("");
+  const [editStartsOn, setEditStartsOn] = useState("");
+  const [editDeadlineOn, setEditDeadlineOn] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -280,6 +285,60 @@ export default function ApplicationCampaigns() {
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Could not update campaign status.",
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function beginEditing() {
+    if (!activeCampaign) return;
+
+    setEditName(activeCampaign.name);
+    setEditTarget(String(activeCampaign.target_applications));
+    setEditStartsOn(activeCampaign.starts_on);
+    setEditDeadlineOn(activeCampaign.deadline_on);
+    setEditing(true);
+    setError("");
+    setNotice("");
+  }
+
+  async function saveCampaign(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    if (!activeCampaign) return;
+
+    setSaving(true);
+    setError("");
+    setNotice("");
+
+    try {
+      const token = await getToken();
+
+      if (!token) throw new Error("Please sign in again.");
+
+      const updated = await apiRequest<ApplicationCampaign>(
+        `/api/application-campaigns/${activeCampaign.id}`,
+        token,
+        {
+          method: "PATCH",
+          body: JSON.stringify({
+            name: editName.trim(),
+            target_applications: Number(editTarget),
+            starts_on: editStartsOn,
+            deadline_on: editDeadlineOn,
+          }),
+        },
+      );
+
+      setCampaigns((current) =>
+        current.map((item) => item.id === updated.id ? updated : item),
+      );
+      setEditing(false);
+      setNotice("Campaign details updated.");
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not update campaign details.",
       );
     } finally {
       setSaving(false);
@@ -453,22 +512,121 @@ export default function ApplicationCampaigns() {
               </p>
             </div>
 
-            <label className="text-sm font-medium text-slate-600">
-              Campaign status
-              <select
+            <div className="flex flex-wrap items-center gap-2">
+              {!editing && (
+                <button
+                  type="button"
+                  onClick={beginEditing}
+                  disabled={saving}
+                  className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Edit details
+                </button>
+              )}
+
+              <label className="text-sm font-medium text-slate-600">
+                Campaign status
+                <select
                 value={activeCampaign.status}
                 disabled={saving}
                 onChange={(event) => updateStatus(event.target.value as CampaignStatus)}
-                className="ml-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm capitalize outline-none focus:border-violet-400"
-              >
-                <option value="draft">Draft</option>
-                <option value="active">Active</option>
-                <option value="paused">Paused</option>
-                <option value="completed">Completed</option>
-                <option value="archived">Archived</option>
-              </select>
-            </label>
+                  className="ml-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm capitalize outline-none focus:border-violet-400"
+                >
+                  <option value="draft">Draft</option>
+                  <option value="active">Active</option>
+                  <option value="paused">Paused</option>
+                  <option value="completed">Completed</option>
+                  <option value="archived">Archived</option>
+                </select>
+              </label>
+            </div>
           </div>
+
+          {editing && (
+            <form
+              onSubmit={saveCampaign}
+              className="mt-6 space-y-4 rounded-xl border border-violet-100 bg-violet-50/50 p-4"
+            >
+              <h4 className="font-semibold text-slate-800">Edit campaign details</h4>
+
+              <label className="block text-sm font-medium text-slate-700">
+                Campaign name
+                <input
+                  required
+                  minLength={1}
+                  maxLength={150}
+                  value={editName}
+                  onChange={(event) => setEditName(event.target.value)}
+                  className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 outline-none focus:border-violet-400"
+                />
+              </label>
+
+              <label className="block text-sm font-medium text-slate-700">
+                Application target
+                <input
+                  required
+                  type="number"
+                  min={1}
+                  step={1}
+                  value={editTarget}
+                  onChange={(event) => setEditTarget(event.target.value)}
+                  className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 outline-none focus:border-violet-400"
+                />
+              </label>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="block text-sm font-medium text-slate-700">
+                  Start date
+                  <input
+                    required
+                    type="date"
+                    value={editStartsOn}
+                    onChange={(event) => setEditStartsOn(event.target.value)}
+                    className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 outline-none focus:border-violet-400"
+                  />
+                </label>
+
+                <label className="block text-sm font-medium text-slate-700">
+                  Deadline
+                  <input
+                    required
+                    type="date"
+                    min={editStartsOn}
+                    value={editDeadlineOn}
+                    onChange={(event) => setEditDeadlineOn(event.target.value)}
+                    className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 outline-none focus:border-violet-400"
+                  />
+                </label>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="submit"
+                  disabled={
+                    saving ||
+                    !editName.trim() ||
+                    !editTarget ||
+                    !Number.isInteger(Number(editTarget)) ||
+                    Number(editTarget) < 1 ||
+                    !editStartsOn ||
+                    !editDeadlineOn ||
+                    editDeadlineOn <= editStartsOn
+                  }
+                  className="rounded-xl bg-violet-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {saving ? "Saving..." : "Save changes"}
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => setEditing(false)}
+                  className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
 
           {loadingProgress ? (
             <p className="mt-6 text-sm text-slate-500">Loading campaign progress...</p>
