@@ -101,6 +101,7 @@ export default function ApplicationCampaigns() {
   const [campaigns, setCampaigns] = useState<ApplicationCampaign[]>([]);
   const [activeCampaignId, setActiveCampaignId] = useState<number | null>(null);
   const [progress, setProgress] = useState<CampaignProgress | null>(null);
+  const [progressRefreshKey, setProgressRefreshKey] = useState(0);
 
   const [name, setName] = useState("");
   const [target, setTarget] = useState("500");
@@ -216,7 +217,7 @@ export default function ApplicationCampaigns() {
     return () => {
       cancelled = true;
     };
-  }, [activeCampaignId, getToken, isLoaded, isSignedIn]);
+  }, [activeCampaignId, getToken, isLoaded, isSignedIn, progressRefreshKey]);
 
   async function createCampaign(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -335,6 +336,7 @@ export default function ApplicationCampaigns() {
         current.map((item) => item.id === updated.id ? updated : item),
       );
       setEditing(false);
+      setProgressRefreshKey((current) => current + 1);
       setNotice("Campaign details updated.");
     } catch (err) {
       setError(
