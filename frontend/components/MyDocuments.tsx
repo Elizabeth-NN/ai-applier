@@ -80,7 +80,7 @@ async function apiRequest<T>(path: string, token: string): Promise<T> {
     throw new Error("NEXT_PUBLIC_API_URL is not configured.");
   }
 
-  const response = await fetch(
+  const response = await fetchWithTimeout(
     `${apiUrl.replace(/\/$/, "")}${path}`,
     {
       headers: { Authorization: `Bearer ${token}` },
