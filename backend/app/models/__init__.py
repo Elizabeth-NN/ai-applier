@@ -4,6 +4,7 @@ from app.models.automation_run import AutomationRun
 from app.models.candidate_profile import CandidateProfile
 from app.models.candidate_answer import CandidateAnswer
 from app.models.application import Application
+from app.models.application_status_history import ApplicationStatusHistory
 from app.models.application_campaign import ApplicationCampaign
 from app.models.application_batch import ApplicationBatch, ApplicationBatchItem
 from app.models.application_execution import ApplicationExecution
@@ -23,6 +24,7 @@ __all__ = [
     "JobMatchingCorpusState",
     "Job",
     "Application",
+    "ApplicationStatusHistory",
     "ApplicationCampaign",
     "ApplicationBatch",
     "ApplicationBatchItem",
