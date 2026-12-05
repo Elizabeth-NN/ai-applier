@@ -1729,6 +1729,7 @@ export default function DashboardPage() {
   const [view, setView] = useState<"board" | "list">("board");
   const [savingJobId, setSavingJobId] = useState<number | null>(null);
   const [selectedApplicationId, setSelectedApplicationId] = useState<number | null>(null);
+  const selectedApplicationIdRef = useRef<number | null>(null);
   const [applicationNotesDraft, setApplicationNotesDraft] = useState("");
   const [savingApplicationNotes, setSavingApplicationNotes] = useState(false);
   const [applicationHistory, setApplicationHistory] = useState<ApiApplicationStatusHistory[]>([]);
@@ -2548,6 +2549,7 @@ export default function DashboardPage() {
   }
 
   function openApplicationDetails(application: ApiApplication) {
+    selectedApplicationIdRef.current = application.id;
     setSelectedApplicationId(application.id);
     setApplicationNotesDraft(application.notes ?? "");
     setApplicationHistory([]);
@@ -2556,6 +2558,7 @@ export default function DashboardPage() {
 
   function closeApplicationDetails() {
     applicationHistoryRequestId.current += 1;
+    selectedApplicationIdRef.current = null;
     setSelectedApplicationId(null);
     setApplicationHistory([]);
     setApplicationHistoryError("");
@@ -2586,7 +2589,9 @@ export default function DashboardPage() {
           application.id === updated.id ? updated : application,
         ),
       );
-      setApplicationNotesDraft(updated.notes ?? "");
+      if (selectedApplicationIdRef.current === updated.id) {
+        setApplicationNotesDraft(updated.notes ?? "");
+      }
       showNotice("Application notes saved.", "Applications", "View applications");
     } catch (err) {
       setError(
