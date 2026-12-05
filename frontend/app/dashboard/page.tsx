@@ -87,6 +87,14 @@ type ApiApplication = {
   updated_at: string;
 };
 
+type ApiApplicationStatusHistory = {
+  id: number;
+  application_id: number;
+  from_status: string | null;
+  to_status: string;
+  created_at: string;
+};
+
 type ApiResume = {
   id: number;
   original_filename: string;
@@ -1720,6 +1728,13 @@ export default function DashboardPage() {
   const [trackedApiJobs, setTrackedApiJobs] = useState<ApiJob[]>([]);
   const [view, setView] = useState<"board" | "list">("board");
   const [savingJobId, setSavingJobId] = useState<number | null>(null);
+  const [selectedApplicationId, setSelectedApplicationId] = useState<number | null>(null);
+  const [applicationNotesDraft, setApplicationNotesDraft] = useState("");
+  const [savingApplicationNotes, setSavingApplicationNotes] = useState(false);
+  const [applicationHistory, setApplicationHistory] = useState<ApiApplicationStatusHistory[]>([]);
+  const [applicationHistoryLoading, setApplicationHistoryLoading] = useState(false);
+  const [applicationHistoryError, setApplicationHistoryError] = useState("");
+  const applicationHistoryRequestId = useRef(0);
 
   /* ---- Admin ---- */
   const [isImportingJobicy, setIsImportingJobicy] = useState(false);
@@ -2289,6 +2304,16 @@ export default function DashboardPage() {
     return map;
   }, [applications]);
 
+  const selectedApplication = useMemo(
+    () => applications.find((application) => application.id === selectedApplicationId) ?? null,
+    [applications, selectedApplicationId],
+  );
+
+  const selectedApplicationJob = useMemo(
+    () => trackedApiJobs.find((job) => job.id === selectedApplication?.job_id) ?? null,
+    [trackedApiJobs, selectedApplication],
+  );
+
   const jobCards = useMemo(
     () =>
       apiJobs.map((apiJob) => ({
@@ -2492,6 +2517,86 @@ export default function DashboardPage() {
   /*  Actions                                                                 */
   /* ------------------------------------------------------------------------ */
 
+  async function loadApplicationHistory(applicationId: number) {
+    const requestId = ++applicationHistoryRequestId.current;
+    setApplicationHistoryLoading(true);
+    setApplicationHistoryError("");
+
+    try {
+      const token = await getToken();
+      if (!token) throw new Error("Please sign in again.");
+
+      const history = await apiRequest<ApiApplicationStatusHistory[]>(
+        `/api/applications/${applicationId}/history`,
+        token,
+      );
+
+      if (applicationHistoryRequestId.current === requestId) {
+        setApplicationHistory(history);
+      }
+    } catch (err) {
+      if (applicationHistoryRequestId.current === requestId) {
+        setApplicationHistoryError(
+          err instanceof Error ? err.message : "Could not load status history.",
+        );
+      }
+    } finally {
+      if (applicationHistoryRequestId.current === requestId) {
+        setApplicationHistoryLoading(false);
+      }
+    }
+  }
+
+  function openApplicationDetails(application: ApiApplication) {
+    setSelectedApplicationId(application.id);
+    setApplicationNotesDraft(application.notes ?? "");
+    setApplicationHistory([]);
+    void loadApplicationHistory(application.id);
+  }
+
+  function closeApplicationDetails() {
+    applicationHistoryRequestId.current += 1;
+    setSelectedApplicationId(null);
+    setApplicationHistory([]);
+    setApplicationHistoryError("");
+    setApplicationHistoryLoading(false);
+  }
+
+  async function saveApplicationNotes() {
+    if (!selectedApplication) return;
+
+    setSavingApplicationNotes(true);
+    setError("");
+
+    try {
+      const token = await getToken();
+      if (!token) throw new Error("Please sign in again.");
+
+      const updated = await apiRequest<ApiApplication>(
+        `/api/applications/${selectedApplication.id}`,
+        token,
+        {
+          method: "PATCH",
+          body: JSON.stringify({ notes: applicationNotesDraft }),
+        },
+      );
+
+      setApplications((current) =>
+        current.map((application) =>
+          application.id === updated.id ? updated : application,
+        ),
+      );
+      setApplicationNotesDraft(updated.notes ?? "");
+      showNotice("Application notes saved.", "Applications", "View applications");
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not save application notes.",
+      );
+    } finally {
+      setSavingApplicationNotes(false);
+    }
+  }
+
   async function changeStatus(
     applicationId: number,
     nextStatus: ApiApplication["status"],
@@ -2516,6 +2621,10 @@ export default function DashboardPage() {
           application.id === updated.id ? updated : application,
         ),
       );
+
+      if (selectedApplicationId === applicationId) {
+        void loadApplicationHistory(applicationId);
+      }
 
       showNotice(
         `Application moved to ${statusLabels[nextStatus]}.`,
@@ -4091,6 +4200,18 @@ export default function DashboardPage() {
                                       View listing
                                     </a>
                                   )}
+                                  {job.applicationId !== null && applicationByJobId.get(job.id) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const application = applicationByJobId.get(job.id);
+                                        if (application) openApplicationDetails(application);
+                                      }}
+                                      className="mt-3 block text-xs font-semibold text-violet-700 hover:text-violet-900"
+                                    >
+                                      Notes &amp; history
+                                    </button>
+                                  )}
                                 </article>
                               ))
                             )}
@@ -4137,6 +4258,18 @@ export default function DashboardPage() {
                                     View listing
                                   </a>
                                 )}
+                                {job.applicationId !== null && applicationByJobId.get(job.id) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const application = applicationByJobId.get(job.id);
+                                      if (application) openApplicationDetails(application);
+                                    }}
+                                    className="mt-2 block text-xs font-semibold text-violet-700 hover:text-violet-900"
+                                  >
+                                    Notes &amp; history
+                                  </button>
+                                )}
                               </td>
                               <td className="hidden px-5 py-4 text-slate-600 sm:table-cell">
                                 {job.location}
@@ -4170,6 +4303,109 @@ export default function DashboardPage() {
                         </tbody>
                       </table>
                     </div>
+                  )}
+
+                  {selectedApplication && (
+                    <section className="rounded-2xl border border-violet-200 bg-white p-5 shadow-sm sm:p-6">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div>
+                          <h3 className="flex items-center gap-2 text-base font-bold text-slate-900">
+                            <FileText size={19} className="text-violet-600" />
+                            Application notes &amp; history
+                          </h3>
+                          <p className="mt-1 text-sm text-slate-500">
+                            {selectedApplicationJob
+                              ? `${selectedApplicationJob.title} · ${selectedApplicationJob.company}`
+                              : `Application #${selectedApplication.id}`}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={closeApplicationDetails}
+                          aria-label="Close application details"
+                          className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                        >
+                          <X size={18} />
+                        </button>
+                      </div>
+
+                      <div className="mt-5">
+                        <label
+                          htmlFor="application-notes"
+                          className="block text-sm font-semibold text-slate-700"
+                        >
+                          Notes
+                        </label>
+                        <textarea
+                          id="application-notes"
+                          value={applicationNotesDraft}
+                          onChange={(event) => setApplicationNotesDraft(event.target.value)}
+                          maxLength={10000}
+                          rows={5}
+                          placeholder="Add interview details, follow-up reminders, contact names, or other notes…"
+                          className="mt-2 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-800 outline-none transition focus:border-violet-400 focus:ring-2 focus:ring-violet-100"
+                        />
+                        <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
+                          <span className="text-xs text-slate-400">
+                            {applicationNotesDraft.length.toLocaleString()} / 10,000 characters
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void saveApplicationNotes()}
+                            disabled={savingApplicationNotes}
+                            className="rounded-xl bg-violet-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-60"
+                          >
+                            {savingApplicationNotes ? "Saving…" : "Save notes"}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="mt-6 border-t border-slate-100 pt-5">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <h4 className="text-sm font-bold text-slate-900">
+                            Status history
+                          </h4>
+                          <button
+                            type="button"
+                            onClick={() => void loadApplicationHistory(selectedApplication.id)}
+                            disabled={applicationHistoryLoading}
+                            className="text-xs font-semibold text-violet-700 hover:text-violet-900 disabled:opacity-50"
+                          >
+                            Refresh
+                          </button>
+                        </div>
+
+                        {applicationHistoryLoading ? (
+                          <p className="mt-3 text-sm text-slate-500">Loading status history…</p>
+                        ) : applicationHistoryError ? (
+                          <p role="alert" className="mt-3 text-sm text-red-600">
+                            {applicationHistoryError}
+                          </p>
+                        ) : applicationHistory.length === 0 ? (
+                          <p className="mt-3 text-sm text-slate-500">
+                            No recorded status history yet. New status changes will appear here.
+                          </p>
+                        ) : (
+                          <ol className="mt-4 space-y-4">
+                            {applicationHistory.map((entry) => (
+                              <li key={entry.id} className="flex gap-3">
+                                <span className="mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full bg-violet-500" />
+                                <div className="min-w-0">
+                                  <p className="text-sm font-medium text-slate-800">
+                                    {entry.from_status
+                                      ? `${statusLabels[entry.from_status as keyof typeof statusLabels] ?? entry.from_status} → ${statusLabels[entry.to_status as keyof typeof statusLabels] ?? entry.to_status}`
+                                      : `Application saved (${statusLabels[entry.to_status as keyof typeof statusLabels] ?? entry.to_status})`}
+                                  </p>
+                                  <p className="mt-1 text-xs text-slate-400">
+                                    {new Date(entry.created_at).toLocaleString()}
+                                  </p>
+                                </div>
+                              </li>
+                            ))}
+                          </ol>
+                        )}
+                      </div>
+                    </section>
                   )}
                 </section>
               )}
