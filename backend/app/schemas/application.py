@@ -24,7 +24,7 @@ class ApplicationStatusUpdate(BaseModel):
 
     @model_validator(mode="after")
     def require_an_update(self):
-        if "status" not in self.model_fields_set and "notes" not in self.model_fields_set:
+        if self.status is None and "notes" not in self.model_fields_set:
             raise ValueError("Provide a status or notes update.")
         return self
 
