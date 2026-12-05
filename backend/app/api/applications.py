@@ -1,4 +1,3 @@
-
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -9,10 +8,12 @@ from sqlalchemy.orm import Session
 from app.core.auth import CurrentUser
 from app.db.dependencies import get_db
 from app.models.application import Application
+from app.models.application_status_history import ApplicationStatusHistory
 from app.models.job import Job
 from app.schemas.application import (
     ApplicationCreate,
     ApplicationRead,
+    ApplicationStatusHistoryRead,
     ApplicationStatusUpdate,
 )
 
@@ -39,7 +40,6 @@ def create_application(
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
 
-    # Saving the same job again returns the existing application.
     statement = select(Application).where(
         Application.user_id == user_id,
         Application.job_id == payload.job_id,
@@ -55,13 +55,20 @@ def create_application(
         job_id=payload.job_id,
         notes=payload.notes,
     )
-
     db.add(application)
 
     try:
+        db.flush()
+        db.add(
+            ApplicationStatusHistory(
+                application_id=application.id,
+                user_id=user_id,
+                from_status=None,
+                to_status=application.status,
+            )
+        )
         db.commit()
     except IntegrityError:
-        # Another request may have saved this job at the same time.
         db.rollback()
         existing = db.scalar(statement)
 
@@ -93,8 +100,41 @@ def list_applications(
     return db.scalars(statement).all()
 
 
+@router.get(
+    "/{application_id}/history",
+    response_model=list[ApplicationStatusHistoryRead],
+)
+def list_application_status_history(
+    application_id: int,
+    user_id: CurrentUser,
+    db: Session = Depends(get_db),
+):
+    application = db.scalar(
+        select(Application).where(
+            Application.id == application_id,
+            Application.user_id == user_id,
+        )
+    )
+
+    if application is None:
+        raise HTTPException(status_code=404, detail="Application not found")
+
+    statement = (
+        select(ApplicationStatusHistory)
+        .where(
+            ApplicationStatusHistory.application_id == application_id,
+            ApplicationStatusHistory.user_id == user_id,
+        )
+        .order_by(
+            ApplicationStatusHistory.created_at.asc(),
+            ApplicationStatusHistory.id.asc(),
+        )
+    )
+    return db.scalars(statement).all()
+
+
 @router.patch("/{application_id}", response_model=ApplicationRead)
-def update_application_status(
+def update_application(
     application_id: int,
     payload: ApplicationStatusUpdate,
     user_id: CurrentUser,
@@ -112,10 +152,24 @@ def update_application_status(
             detail="Application not found",
         )
 
-    application.status = payload.status
+    if "notes" in payload.model_fields_set:
+        application.notes = payload.notes
 
-    if payload.status == "applied" and application.applied_at is None:
-        application.applied_at = datetime.now(timezone.utc)
+    if payload.status is not None and payload.status != application.status:
+        previous_status = application.status
+        application.status = payload.status
+
+        db.add(
+            ApplicationStatusHistory(
+                application_id=application.id,
+                user_id=user_id,
+                from_status=previous_status,
+                to_status=payload.status,
+            )
+        )
+
+        if payload.status == "applied" and application.applied_at is None:
+            application.applied_at = datetime.now(timezone.utc)
 
     db.commit()
     db.refresh(application)
