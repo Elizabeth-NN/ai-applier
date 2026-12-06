@@ -4,6 +4,7 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -72,6 +73,20 @@ def upload(client, filename: str, content: bytes):
         "/api/resumes",
         files={"file": (filename, content, "application/octet-stream")},
     )
+
+
+def test_resume_routes_require_authentication(resume_context):
+    def reject_user():
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    app.dependency_overrides[require_user] = reject_user
+    client = resume_context["client"]
+
+    read_response = client.get("/api/resumes")
+    write_response = upload(client, "resume.pdf", b"%PDF-1.7\\nexample")
+
+    assert read_response.status_code == 401
+    assert write_response.status_code == 401
 
 
 def test_upload_and_list_pdf(resume_context):
