@@ -182,4 +182,3 @@ def test_provider_http_error_does_not_log_response_body(
     assert "403" in caplog.text
     assert "Gemini request failed" in caplog.text
     assert sensitive_provider_body not in caplog.text
-
