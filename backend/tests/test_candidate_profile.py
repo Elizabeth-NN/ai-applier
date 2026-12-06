@@ -1,6 +1,7 @@
 from collections.abc import Generator
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -55,6 +56,23 @@ def test_get_profile_returns_null_when_profile_does_not_exist(test_context):
 
     assert response.status_code == 200
     assert response.json() is None
+
+
+def test_candidate_profile_routes_require_authentication(test_context):
+    def reject_user():
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    app.dependency_overrides[require_user] = reject_user
+    client = test_context["client"]
+
+    read_response = client.get("/api/candidate-profile")
+    write_response = client.put(
+        "/api/candidate-profile",
+        json={"full_name": "Unauthenticated User"},
+    )
+
+    assert read_response.status_code == 401
+    assert write_response.status_code == 401
 
 
 def test_create_profile_with_defaults(test_context):
