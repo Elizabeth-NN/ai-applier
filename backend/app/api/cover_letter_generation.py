@@ -1,3 +1,4 @@
+import logging
 import re
 
 import httpx
@@ -14,6 +15,9 @@ from app.models.job import Job
 from app.models.resume import Resume
 from app.services import resume_storage
 from app.services.resume_text import extract_resume_text
+
+
+logger = logging.getLogger(__name__)
 
 
 router = APIRouter(
@@ -174,13 +178,11 @@ DESCRIPTION:
             detail="AI generation timed out. Please try again.",
         ) from exc
     except httpx.HTTPStatusError as exc:
-        # Log provider diagnostics, but never log the request URL or API key.
-        error_body = exc.response.text[:1500]
-        print(
-            "[cover-letter] Gemini HTTP error:",
+        # Provider response bodies may contain sensitive request-related data.
+        # Log only the HTTP status; never log the raw body or credentials.
+        logger.warning(
+            "[cover-letter] Gemini request failed with HTTP status %s",
             exc.response.status_code,
-            error_body,
-            flush=True,
         )
         raise HTTPException(
             status_code=502,
