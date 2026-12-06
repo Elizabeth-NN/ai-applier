@@ -1,6 +1,7 @@
 from collections.abc import Generator
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -69,6 +70,20 @@ def create_answer(
             "confirm_user_authored": confirm_user_authored,
         },
     )
+
+
+def test_candidate_answer_routes_require_authentication(test_context):
+    def reject_user():
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    app.dependency_overrides[require_user] = reject_user
+    client = test_context["client"]
+
+    read_response = client.get("/api/candidate-answers")
+    write_response = create_answer(client)
+
+    assert read_response.status_code == 401
+    assert write_response.status_code == 401
 
 
 def test_create_answer_requires_explicit_authorship_confirmation(test_context):
