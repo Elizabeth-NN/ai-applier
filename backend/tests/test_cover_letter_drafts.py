@@ -1,6 +1,7 @@
 from collections.abc import Generator
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -89,6 +90,23 @@ def create_draft(
         payload["title"] = title
 
     return client.post("/api/cover-letter-drafts", json=payload)
+
+
+def test_cover_letter_draft_routes_require_authentication(test_context):
+    def reject_user():
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    app.dependency_overrides[require_user] = reject_user
+    client = test_context["client"]
+
+    read_response = client.get("/api/cover-letter-drafts")
+    write_response = client.post(
+        "/api/cover-letter-drafts",
+        json={"application_id": 1, "content": "Unauthenticated draft"},
+    )
+
+    assert read_response.status_code == 401
+    assert write_response.status_code == 401
 
 
 def test_create_draft_for_owned_application(test_context):
