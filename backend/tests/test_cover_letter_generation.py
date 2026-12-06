@@ -1,4 +1,7 @@
+import logging
 from types import SimpleNamespace
+
+import httpx
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
@@ -144,3 +147,39 @@ def test_cannot_generate_with_another_users_resume(
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Resume not found."
+
+def test_provider_http_error_does_not_log_response_body(
+    test_context, monkeypatch, tmp_path, caplog
+):
+    monkeypatch.setenv("RESUME_STORAGE_DIR", str(tmp_path))
+    create_docx(tmp_path / "resume.docx")
+    application_id, resume_id = prepare_generation(test_context, monkeypatch)
+    monkeypatch.setattr(settings, "gemini_api_key", "test-api-key")
+
+    sensitive_provider_body = (
+        "Sensitive provider diagnostic containing private request data."
+    )
+
+    def fake_post(url, **kwargs):
+        request = httpx.Request("POST", url)
+        response = httpx.Response(
+            403,
+            request=request,
+            text=sensitive_provider_body,
+        )
+        response.raise_for_status()
+        return response
+
+    monkeypatch.setattr(generation_api.httpx, "post", fake_post)
+
+    with caplog.at_level(logging.WARNING, logger=generation_api.__name__):
+        response = test_context["client"].post(
+            "/api/cover-letter-generation",
+            json={"application_id": application_id, "resume_id": resume_id},
+        )
+
+    assert response.status_code == 502
+    assert "403" in caplog.text
+    assert "Gemini request failed" in caplog.text
+    assert sensitive_provider_body not in caplog.text
+
