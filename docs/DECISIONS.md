@@ -43,7 +43,7 @@ Record decisions that affect product behavior, architecture, security, or ongoin
 
 ## D-006 — Human-controlled Chrome extension
 
-**Status:** Proposed
+**Status:** Accepted
 
 **Decision:** Build an optional Chrome extension to assist with supported ATS
 application forms, initially Greenhouse.
@@ -63,7 +63,7 @@ preserving candidate control and reducing the risk of incorrect applications.
 
 ## D-007 — Single-use extension handoff credentials
 
-**Status:** Proposed
+**Status:** Accepted
 
 **Decision:** Use short-lived, single-use opaque credentials to transfer an
 approved application snapshot from the authenticated dashboard to the Chrome
@@ -76,10 +76,11 @@ expiry, execution eligibility, and single-use state atomically.
 receiving a reusable Clerk session token or backend secret.
 
 **Consequences:**
-- Add handoff credential fields and a database migration.
-- Add authenticated credential issuance and credential-protected redemption.
-- Keep credentials and sensitive snapshots out of persistent extension storage.
-- Test expiry, replay, ownership, invalidation, and concurrent redemption.
+- Handoff credential fields and their migration are implemented.
+- Authenticated issuance and credential-protected redemption are implemented.
+- Credentials and sensitive snapshots are not persisted in extension storage.
+- Backend tests cover expiry, replay, ownership, and invalidation; retain
+  concurrent-redemption behavior as an edge case to verify where applicable.
 
 ## Pending decisions
 
