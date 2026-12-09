@@ -286,7 +286,7 @@ export default function Insights() {
       iconStyle: "bg-slate-100 text-slate-700",
     },
     {
-      label: "Applied",
+      label: "Currently applied",
       value: applied,
       icon: PaperPlaneTilt,
       iconStyle: "bg-violet-100 text-violet-700",
