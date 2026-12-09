@@ -13,6 +13,7 @@ from app.schemas.application_execution import (
     ApplicationExecutionFail,
     ApplicationExecutionPrepare,
     ApplicationExecutionRead,
+    ApplicationExecutionSummary,
     ExtensionHandoffIssueResponse,
 )
 from app.services.application_preparation import (
@@ -35,7 +36,7 @@ router = APIRouter(
 
 @router.get(
     "",
-    response_model=list[ApplicationExecutionRead],
+    response_model=list[ApplicationExecutionSummary],
 )
 def list_application_executions(
     user_id: CurrentUser,
@@ -43,7 +44,7 @@ def list_application_executions(
     limit: int = Query(default=20, ge=1, le=100),
     db: Session = Depends(get_db),
 ):
-    """List the authenticated user's application executions."""
+    """List lightweight summaries of the authenticated user's executions."""
     statement = (
         select(ApplicationExecution)
         .where(ApplicationExecution.user_id == user_id)
@@ -54,7 +55,56 @@ def list_application_executions(
         .offset(skip)
         .limit(limit)
     )
-    return db.scalars(statement).all()
+    executions = db.scalars(statement).all()
+
+    summaries = []
+    for execution in executions:
+        job_snapshot = execution.job_snapshot or {}
+        summaries.append(
+            {
+                "id": execution.id,
+                "application_id": execution.application_id,
+                "campaign_id": execution.campaign_id,
+                "batch_item_id": execution.batch_item_id,
+                "target_url": execution.target_url,
+                "ats_platform": execution.ats_platform,
+                "job_title": job_snapshot.get("title"),
+                "company": job_snapshot.get("company"),
+                "status": execution.status,
+                "reviewed_at": execution.reviewed_at,
+                "approved_at": execution.approved_at,
+                "submitted_at": execution.submitted_at,
+                "submission_reference": execution.submission_reference,
+                "failure_reason": execution.failure_reason,
+                "created_at": execution.created_at,
+                "updated_at": execution.updated_at,
+            }
+        )
+    return summaries
+
+
+@router.get(
+    "/{execution_id}",
+    response_model=ApplicationExecutionRead,
+)
+def get_application_execution(
+    execution_id: int,
+    user_id: CurrentUser,
+    db: Session = Depends(get_db),
+):
+    """Return the full snapshot for an execution owned by the current user."""
+    execution = db.scalar(
+        select(ApplicationExecution).where(
+            ApplicationExecution.id == execution_id,
+            ApplicationExecution.user_id == user_id,
+        )
+    )
+    if execution is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Application execution not found.",
+        )
+    return execution
 
 
 @router.delete(
