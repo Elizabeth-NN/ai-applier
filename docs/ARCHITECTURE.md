@@ -118,15 +118,17 @@ Rules:
 
 ## 5. Data model
 
-Observed model modules:
-- `backend/app/models/job.py`
-- `backend/app/models/application.py`
+Implemented model modules include:
+- `job.py`, `application.py`, and `application_status_history.py`
+- `candidate_profile.py` and `resume.py`
+- `candidate_answer.py` and `cover_letter_draft.py`
+- `application_execution.py`, `application_batch.py`, and `application_campaign.py`
+- `automation_run.py`, `automation_task.py`, and `automation_screening_result.py`
+- `himalayas_ingestion_state.py` and `job_matching_corpus_state.py`
 
-Observed migration history includes creation of jobs/applications tables and addition of application `user_id`.
+These modules live under `backend/app/models/`. Alembic migration history is under `backend/migrations/versions/`; inspect the models and migrations for canonical field definitions and relationships.
 
-The dashboard's current application data includes fields such as application ID, job ID, status, notes, applied timestamp, creation timestamp, and update timestamp. Confirm the canonical definitions in models and schemas before extending them.
-
-Potential future entities such as candidate profiles, resume documents, generated documents, matching results, and ingestion runs are product proposals—not confirmed existing models.
+The application workflow includes user-owned application records, notes, and status history. Candidate profiles and private resume documents are implemented, as are execution snapshots, campaigns, batches, and screening records. API response schemas intentionally limit sensitive fields in list responses.
 
 ## 6. API communication
 
@@ -148,35 +150,32 @@ Rules:
 - Test migrations against a disposable/test database.
 - Document backup and restore procedures before production use.
 
-## 8. Proposed future boundaries
+## 8. Implemented service boundaries and future work
 
-As the product grows, keep responsibilities separate:
-- Job ingestion/source adapters.
-- Job normalization and deduplication.
-- Candidate profile and document storage.
-- Matching and explanation service.
-- AI document-generation service.
-- Application workflow and any user-approved automation.
-- Observability and operational tooling.
+The codebase already separates several responsibilities:
+- Job ingestion and source-specific state.
+- Candidate profile and private resume storage.
+- Resume parsing, matching, and match explanations.
+- Cover-letter generation and reusable candidate answers.
+- Application tracking, campaigns, batches, and execution lifecycle.
+- Browser-assisted preparation through a separate extension client.
 
-Do not introduce these abstractions prematurely; add them when a concrete feature needs them.
+Continue to keep these boundaries explicit. Add further abstractions when a
+concrete feature requires them; do not assume a proposed service exists without
+checking the implementation.
 
+## 9. Browser-assisted ATS extension (implemented: Greenhouse)
 
-## 9. Browser-assisted ATS extension (planned)
+The Chrome Manifest V3 extension is a separate backend client. Its current
+files are located directly under `extension/`:
+- `manifest.json`: extension configuration and scoped permissions.
+- `background.js`: service-worker coordination and backend handoff.
+- `content.js`: supported Greenhouse page detection and form interaction.
+- `popup.html`, `popup.js`, and `popup.css`: extension popup interface.
+- `tests/`: extension behavior tests.
 
-The Chrome extension will be a separate backend client. It will assist with
-supported employer application forms without taking control of submission.
-
-### Proposed structure
-
-- `extension/manifest.json`: Chrome Manifest V3 configuration.
-- `extension/src/background/`: extension coordination and backend handoff.
-- `extension/src/content/`: ATS page detection and form interaction.
-- `extension/src/adapters/`: ATS-specific detection and field mapping.
-- `extension/src/shared/`: shared types, messages, and validation.
-
-Greenhouse is the initial ATS target. Lever and Ashby may follow after
-validation.
+Content scripts are scoped to the supported Greenhouse board hosts. Lever and
+Ashby integrations remain future work pending Greenhouse validation.
 
 ### Secure handoff
 
