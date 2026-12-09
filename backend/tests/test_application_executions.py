@@ -1019,6 +1019,60 @@ def test_attention_execution_cannot_be_marked_failed(execution_context):
     assert response.status_code == 409
 
 
+def test_list_executions_returns_minimal_summary_fields(execution_context):
+    client = execution_context["client"]
+
+    prepared = prepare_execution(execution_context)
+    assert prepared.status_code == 201
+    execution_id = prepared.json()["id"]
+
+    response = client.get("/api/application-executions")
+
+    assert response.status_code == 200
+    assert len(response.json()) == 1
+    summary = response.json()[0]
+
+    assert summary["id"] == execution_id
+    assert summary["application_id"] == execution_context["application_id"]
+    assert summary["job_title"] == "Junior Python Developer"
+    assert summary["company"] == "Example Company"
+
+    sensitive_fields = {
+        "resume_id",
+        "resume_filename_snapshot",
+        "resume_sha256",
+        "cover_letter_draft_id",
+        "cover_letter_snapshot",
+        "job_snapshot",
+        "application_payload",
+        "submission_attempt_id",
+        "submission_started_at",
+        "submission_result",
+    }
+    assert sensitive_fields.isdisjoint(summary)
+
+
+def test_get_execution_returns_full_snapshot_only_to_owner(execution_context):
+    client = execution_context["client"]
+
+    prepared = prepare_execution(execution_context)
+    assert prepared.status_code == 201
+    execution_id = prepared.json()["id"]
+
+    response = client.get(f"/api/application-executions/{execution_id}")
+
+    assert response.status_code == 200
+    assert response.json()["id"] == execution_id
+    assert response.json()["resume_sha256"]
+    assert response.json()["job_snapshot"]["title"] == "Junior Python Developer"
+
+    execution_context["current_user"]["id"] = "user_test_2"
+    other_user_response = client.get(
+        f"/api/application-executions/{execution_id}"
+    )
+    assert other_user_response.status_code == 404
+
+
 def test_list_executions_returns_only_authenticated_users_records(
     execution_context,
 ):
