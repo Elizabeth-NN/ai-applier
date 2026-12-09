@@ -472,6 +472,24 @@ async function apiRequest<T>(
   return data as T;
 }
 
+async function fetchAllApplications(token: string): Promise<ApiApplication[]> {
+  const allApplications: ApiApplication[] = [];
+  let skip = 0;
+
+  while (true) {
+    const page = await apiRequest<ApiApplication[]>(
+      `/api/applications?skip=${skip}&limit=100`,
+      token,
+    );
+    allApplications.push(...page);
+
+    if (page.length < 100) break;
+    skip += page.length;
+  }
+
+  return allApplications;
+}
+
 function toJob(job: ApiJob, application: ApiApplication | undefined): Job {
   return {
     id: job.id,
@@ -1855,7 +1873,7 @@ export default function DashboardPage() {
 
         const [loadedApplications, hasAdminAccess, loadedResumes] =
           await Promise.all([
-            apiRequest<ApiApplication[]>("/api/applications?limit=100", token),
+            fetchAllApplications(token),
             apiRequest<{ is_admin: boolean }>("/api/admin/status", token)
               .then((result) => result.is_admin)
               .catch(() => false),
