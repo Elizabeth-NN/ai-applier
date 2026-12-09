@@ -2419,9 +2419,9 @@ export default function DashboardPage() {
 
   const stats = [
     {
-      label: "Available jobs",
+      label: "Job listings",
       value: String(availableJobCount),
-      delta: "Browse all listings",
+      delta: "All listing statuses",
       icon: Binoculars,
       style: "bg-indigo-50 text-indigo-600",
       page: "Find Jobs" as PageName,
