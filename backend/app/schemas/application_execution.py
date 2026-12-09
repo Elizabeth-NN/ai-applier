@@ -39,6 +39,36 @@ class ExtensionHandoffRedeemResponse(BaseModel):
     cover_letter: str | None
     candidate_answers: list[dict[str, Any]] = Field(default_factory=list)
 
+class ApplicationExecutionSummary(BaseModel):
+    """Safe, lightweight fields for execution list views."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    application_id: int
+    campaign_id: int | None
+    batch_item_id: int | None
+    target_url: str
+    ats_platform: str
+    job_title: str | None
+    company: str | None
+    status: Literal[
+        "prepared",
+        "approved",
+        "submitting",
+        "submitted",
+        "failed",
+        "needs_attention",
+    ]
+    reviewed_at: datetime | None
+    approved_at: datetime | None
+    submitted_at: datetime | None
+    submission_reference: str | None
+    failure_reason: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
 class ApplicationExecutionRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
