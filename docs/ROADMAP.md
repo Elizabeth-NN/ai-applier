@@ -1,6 +1,6 @@
 # ai-applier — Implementation Roadmap
 
-- **Status:** Proposed; update after each audit or completed milestone.
+- **Status:** Active; update after each audit or completed milestone.
 - **Rule:** Do not mark a feature complete merely because its page exists.
 
 ## Status definitions
