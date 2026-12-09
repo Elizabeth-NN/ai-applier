@@ -69,13 +69,9 @@ type ApplicationExecution = {
   id: number;
   application_id: number;
   campaign_id: number | null;
-  resume_id: number | null;
-  cover_letter_draft_id: number | null;
-  resume_filename_snapshot: string | null;
-  resume_sha256: string | null;
-  cover_letter_snapshot: string | null;
-  job_snapshot: Record<string, unknown>;
-  application_payload: Record<string, unknown>;
+  batch_item_id: number | null;
+  job_title: string | null;
+  company: string | null;
   target_url: string;
   ats_platform: string;
   status: ExecutionStatus;
@@ -87,6 +83,43 @@ type ApplicationExecution = {
   created_at: string;
   updated_at: string;
 };
+
+type ApplicationExecutionDetail = ApplicationExecution & {
+  resume_id: number | null;
+  cover_letter_draft_id: number | null;
+  resume_filename_snapshot: string | null;
+  resume_sha256: string | null;
+  cover_letter_snapshot: string | null;
+  job_snapshot: Record<string, unknown>;
+  application_payload: Record<string, unknown>;
+};
+
+function toExecutionSummary(
+  detail: ApplicationExecutionDetail,
+): ApplicationExecution {
+  const job = detail.job_snapshot;
+
+  return {
+    id: detail.id,
+    application_id: detail.application_id,
+    campaign_id: detail.campaign_id,
+    batch_item_id: detail.batch_item_id,
+    job_title:
+      typeof job.title === "string" ? job.title : null,
+    company:
+      typeof job.company === "string" ? job.company : null,
+    target_url: detail.target_url,
+    ats_platform: detail.ats_platform,
+    status: detail.status,
+    reviewed_at: detail.reviewed_at,
+    approved_at: detail.approved_at,
+    submitted_at: detail.submitted_at,
+    submission_reference: detail.submission_reference,
+    failure_reason: detail.failure_reason,
+    created_at: detail.created_at,
+    updated_at: detail.updated_at,
+  };
+}
 
 type JobSummary = { title: string; company: string };
 
@@ -284,6 +317,9 @@ function StepTracker({ execution }: { execution: ApplicationExecution }) {
 
 function ExecutionCard({
   execution,
+  detail,
+  detailLoading,
+  detailError,
   expanded,
   busy,
   confirmingApproval,
@@ -301,6 +337,9 @@ function ExecutionCard({
   copied,
 }: {
   execution: ApplicationExecution;
+  detail: ApplicationExecutionDetail | null;
+  detailLoading: boolean;
+  detailError: string | null;
   expanded: boolean;
   busy: boolean;
   confirmingApproval: boolean;
@@ -317,7 +356,7 @@ function ExecutionCard({
   onRemoveExecution: () => void;
   copied: boolean;
 }) {
-  const job = execution.job_snapshot;
+  const job = detail?.job_snapshot ?? {};
   const stage = getStage(execution);
 
   const needsReview = execution.status === "prepared" && !execution.reviewed_at;
@@ -362,10 +401,10 @@ function ExecutionCard({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <h3 className="font-bold text-slate-900">
-            {snapshotText(job.title)}
+            {snapshotText(execution.job_title ?? "Untitled job")}
           </h3>
           <p className="mt-1 text-sm font-medium text-slate-600">
-            {snapshotText(job.company)}
+            {snapshotText(execution.company ?? "Company not available")}
             <span className="text-slate-400">
               {" "}
               · Prepared {new Date(execution.created_at).toLocaleDateString()} ·
@@ -583,6 +622,15 @@ function ExecutionCard({
 
       {/* Snapshot */}
       {expanded && (
+        detailLoading ? (
+          <p className="mt-5 rounded-xl bg-slate-50 p-4 text-sm text-slate-500">
+            Loading saved application snapshot...
+          </p>
+        ) : detailError ? (
+          <div className="mt-5 rounded-xl border border-red-200 bg-red-50 p-4">
+            <p className="text-sm text-red-700">{detailError}</p>
+          </div>
+        ) : detail ? (
         <div className="mt-5 space-y-5 rounded-xl border border-slate-200 p-4">
           <section>
             <h4 className="text-sm font-bold text-slate-900">Job</h4>
@@ -662,11 +710,11 @@ function ExecutionCard({
           <section className="border-t border-slate-100 pt-4">
             <h4 className="text-sm font-bold text-slate-900">Resume</h4>
             <p className="mt-2 text-sm break-words text-slate-700">
-              {execution.resume_filename_snapshot || "Not available"}
+              {detail.resume_filename_snapshot || "Not available"}
             </p>
             <p className="mt-2 text-xs text-slate-400">SHA-256 fingerprint</p>
             <code className="mt-1 block rounded-lg bg-slate-50 p-3 text-xs break-all text-slate-600">
-              {execution.resume_sha256 || "Not available"}
+              {detail.resume_sha256 || "Not available"}
             </code>
             <p className="mt-2 text-xs text-slate-500">
               The fingerprint identifies the resume file captured when this
@@ -676,9 +724,9 @@ function ExecutionCard({
 
           <section className="border-t border-slate-100 pt-4">
             <h4 className="text-sm font-bold text-slate-900">Cover letter</h4>
-            {execution.cover_letter_snapshot ? (
+            {detail.cover_letter_snapshot ? (
               <div className="mt-2 max-h-72 overflow-y-auto rounded-lg bg-slate-50 p-3 text-sm leading-6 whitespace-pre-wrap text-slate-700">
-                {execution.cover_letter_snapshot}
+                {detail.cover_letter_snapshot}
               </div>
             ) : (
               <p className="mt-2 text-sm text-slate-500">
@@ -696,10 +744,15 @@ function ExecutionCard({
               have been invented.
             </p>
             <pre className="mt-3 max-h-96 overflow-auto rounded-lg bg-slate-950 p-4 text-xs leading-5 break-words whitespace-pre-wrap text-slate-100">
-              {JSON.stringify(execution.application_payload, null, 2)}
+              {JSON.stringify(detail.application_payload, null, 2)}
             </pre>
           </section>
         </div>
+        ) : (
+          <p className="mt-5 rounded-xl bg-slate-50 p-4 text-sm text-slate-500">
+            The saved snapshot is not available. Collapse and reopen it to retry.
+          </p>
+        )
       )}
     </article>
   );
@@ -719,6 +772,13 @@ export default function ApplicationExecutions({ onNavigate }: Props) {
   const [selectedCandidateAnswerIds, setSelectedCandidateAnswerIds] =
     useState<number[]>([]);
   const [executions, setExecutions] = useState<ApplicationExecution[]>([]);
+  const [executionDetails, setExecutionDetails] = useState<
+    Record<number, ApplicationExecutionDetail>
+  >({});
+  const [detailLoadingIds, setDetailLoadingIds] = useState<Set<number>>(
+    new Set(),
+  );
+  const [detailErrors, setDetailErrors] = useState<Record<number, string>>({});
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [jobsById, setJobsById] = useState<Record<number, JobSummary>>({});
   const jobsCache = useRef<Record<number, JobSummary>>({});
@@ -947,13 +1007,55 @@ export default function ApplicationExecutions({ onNavigate }: Props) {
     setNotice("");
   }
 
-  function toggleSnapshot(executionId: number) {
+  async function toggleSnapshot(executionId: number) {
+    const isExpanded = expandedIds.has(executionId);
+
     setExpandedIds((current) => {
       const next = new Set(current);
       if (next.has(executionId)) next.delete(executionId);
       else next.add(executionId);
       return next;
     });
+
+    if (isExpanded || executionDetails[executionId] || detailLoadingIds.has(executionId)) {
+      return;
+    }
+
+    setDetailLoadingIds((current) => new Set(current).add(executionId));
+    setDetailErrors((current) => {
+      const next = { ...current };
+      delete next[executionId];
+      return next;
+    });
+
+    try {
+      const token = await getToken();
+      if (!token) throw new Error("Please sign in again.");
+
+      const detail = await apiRequest<ApplicationExecutionDetail>(
+        `/api/application-executions/${executionId}`,
+        token,
+      );
+
+      setExecutionDetails((current) => ({
+        ...current,
+        [executionId]: detail,
+      }));
+    } catch (err) {
+      setDetailErrors((current) => ({
+        ...current,
+        [executionId]:
+          err instanceof Error
+            ? err.message
+            : "Could not load the saved snapshot.",
+      }));
+    } finally {
+      setDetailLoadingIds((current) => {
+        const next = new Set(current);
+        next.delete(executionId);
+        return next;
+      });
+    }
   }
 
   async function refresh() {
@@ -995,7 +1097,7 @@ export default function ApplicationExecutions({ onNavigate }: Props) {
         idempotency.current = { signature, key: crypto.randomUUID() };
       }
 
-      const created = await apiRequest<ApplicationExecution>(
+      const created = await apiRequest<ApplicationExecutionDetail>(
         "/api/application-executions/prepare",
         token,
         {
@@ -1014,9 +1116,13 @@ export default function ApplicationExecutions({ onNavigate }: Props) {
       idempotency.current = null;
 
       setExecutions((current) => [
-        created,
+        toExecutionSummary(created),
         ...current.filter((item) => item.id !== created.id),
       ]);
+      setExecutionDetails((current) => ({
+        ...current,
+        [created.id]: created,
+      }));
 
       // Take the person straight to the next step: reviewing the new snapshot.
       setFilter("all");
@@ -1050,15 +1156,21 @@ export default function ApplicationExecutions({ onNavigate }: Props) {
 
       if (!token) throw new Error("Please sign in again.");
 
-      const updated = await apiRequest<ApplicationExecution>(
+      const updated = await apiRequest<ApplicationExecutionDetail>(
         `/api/application-executions/${executionId}/${action}`,
         token,
         { method: "POST" },
       );
 
       setExecutions((current) =>
-        current.map((item) => (item.id === updated.id ? updated : item)),
+        current.map((item) =>
+          item.id === updated.id ? toExecutionSummary(updated) : item,
+        ),
       );
+      setExecutionDetails((current) => ({
+        ...current,
+        [updated.id]: updated,
+      }));
 
       if (action === "review") {
         setNotice("Marked as reviewed. You can now approve the snapshot.");
@@ -1149,6 +1261,21 @@ export default function ApplicationExecutions({ onNavigate }: Props) {
       );
 
       setExpandedIds((current) => {
+        const next = new Set(current);
+        next.delete(executionId);
+        return next;
+      });
+      setExecutionDetails((current) => {
+        const next = { ...current };
+        delete next[executionId];
+        return next;
+      });
+      setDetailErrors((current) => {
+        const next = { ...current };
+        delete next[executionId];
+        return next;
+      });
+      setDetailLoadingIds((current) => {
         const next = new Set(current);
         next.delete(executionId);
         return next;
@@ -1552,6 +1679,9 @@ export default function ApplicationExecutions({ onNavigate }: Props) {
               <ExecutionCard
                 key={execution.id}
                 execution={execution}
+                detail={executionDetails[execution.id] ?? null}
+                detailLoading={detailLoadingIds.has(execution.id)}
+                detailError={detailErrors[execution.id] ?? null}
                 expanded={expandedIds.has(execution.id)}
                 busy={actionId === execution.id}
                 confirmingApproval={confirmApprovalId === execution.id}
