@@ -91,8 +91,12 @@ or DOCX resume through deterministic text matching.
 - Explain that missing text evidence does not prove the candidate lacks a
   qualification, and that a match score is not a hiring probability.
 
-**Future improvements:** richer candidate profiles, more robust structured
-resume extraction, and AI-assisted matching may be considered separately.
+**Implemented baseline:** authenticated candidate profile read/update,
+PDF and DOCX resume handling, resume text extraction, and resume-based profile
+autofill exist. Resume-to-job matching uses deterministic text evidence.
+
+**Future improvements:** richer profile fields, more robust structured
+extraction, and alternative matching approaches may be considered separately.
 They must remain grounded in candidate-provided information and explainable
 to the user.
 
@@ -101,7 +105,7 @@ to the user.
 - Require explicit confirmation before any external submission.
 - Report the outcome accurately; do not equate opening a job page with applying.
 
-### H. Browser-assisted application preparation (planned)
+### H. Browser-assisted application preparation (Greenhouse baseline implemented)
 
 - Provide an optional Chrome extension for supported ATS application forms.
 - Start with Greenhouse; consider Lever and Ashby after validation.
@@ -145,7 +149,13 @@ to the user.
 | FR-15 | Assisted form population | Supported fields are populated only after an explicit candidate action and remain reviewable and editable. |
 | FR-16 | Submission integrity | The extension never submits applications automatically or reports submission without a confirmed outcome. |
 
-Requirements FR-01 through FR-05 have some existing implementation according to the current repository inventory and manual dashboard test. Their full security and edge-case acceptance criteria still require verification. FR-06 onward must be audited before being classified as missing or unimplemented.
+FR-01 through FR-16 have corresponding implementation in the current
+repository, including candidate profiles, resume handling, matching,
+application materials, execution approval, and Greenhouse-assisted form
+preparation. This does not mean every acceptance criterion is fully verified:
+broader authorization and edge-case coverage, frontend interaction tests,
+and a fresh end-to-end Greenhouse browser smoke test remain open. Lever and
+Ashby are not part of the implemented baseline.
 
 ## 7. Non-functional requirements
 
