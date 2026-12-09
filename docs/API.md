@@ -176,27 +176,49 @@ The execution lifecycle is separate from application tracking status.
 Only a confirmed completion may move a linked application from `saved` to
 `applied`; later tracking statuses must be preserved.
 
-## Planned Chrome extension handoff routes
+## Application execution detail and deletion
 
-**Status: Planned — not implemented.**
-
-The following routes are architectural proposals, not available API endpoints:
-
-| Method | Proposed path | Purpose |
+| Method | Path | Purpose |
 |---|---|---|
-| POST | `/api/application-executions/{execution_id}/extension-handoff` | Issue a short-lived, single-use credential for an owned, approved execution |
-| POST | `/api/extension-handoffs/redeem` | Redeem the opaque credential and retrieve the permitted application snapshot |
+| GET | `/api/application-executions/{execution_id}` | Retrieve the full execution snapshot for its owner |
+| DELETE | `/api/application-executions/{execution_id}` | Delete an execution owned by the authenticated user |
 
-The issuance endpoint will require the authenticated candidate's identity
-and verify execution ownership and approval. The redemption endpoint is
-intended to use the opaque handoff credential rather than a Clerk session
-token.
+The list endpoint returns `ApplicationExecutionSummary`, a lightweight
+response that omits sensitive snapshot and document fields. The detail
+endpoint returns `ApplicationExecutionRead` and enforces the same ownership
+boundary. The list endpoint accepts `skip` (default `0`) and `limit`
+(default `20`, maximum `100`).
 
-The backend should store only a hash of the credential and atomically enforce
-expiry and single-use redemption. Replacing a handoff must invalidate the
-previous unredeemed credential. Exact request and response schemas, status
-codes, rate limits, and error behavior must be documented when these routes
-are implemented.
+## Chrome extension handoff routes
+
+**Status: Implemented — Greenhouse workflow.**
+
+| Method | Path | Authentication | Purpose |
+|---|---|---|---|
+| POST | `/api/application-executions/{execution_id}/extension-handoff` | Clerk-authenticated owner | Issue a handoff credential for an approved execution |
+| POST | `/api/extension-handoffs/redeem` | Short-lived handoff credential | Redeem the credential and retrieve the permitted application snapshot |
+
+The issuance route verifies the authenticated user's ownership and execution
+eligibility. It returns a raw opaque token and expiry timestamp. The token is
+returned once; the backend persists only its SHA-256 hash. The initial expiry
+period is five minutes. Issuing a replacement invalidates the previous
+unredeemed credential.
+
+Redemption accepts a token and the active page URL. The service validates
+the token, expiry, unredeemed state, approved execution status, Greenhouse
+platform, and matching job URL. Redemption consumes the credential
+atomically and clears its stored hash. The response contains the execution
+ID, target URL, ATS platform, job snapshot, resume filename, cover letter,
+and candidate answers.
+
+The redemption route intentionally does not require a Clerk session: the
+opaque, short-lived credential is its authorization mechanism. Never expose
+a reusable Clerk token or backend secret to the extension. Do not log raw
+handoff credentials or sensitive application snapshots.
+
+The extension only prepares supported form fields after an explicit
+candidate action. It does not click the employer's Submit button or mark an
+execution submitted merely because fields were populated.
 
 The extension must not receive a reusable Clerk session token or backend
 secret. Handoff credentials and sensitive application snapshots must not be
