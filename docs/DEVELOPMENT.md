@@ -122,27 +122,22 @@ Do not reset, drop, or seed a database containing valuable user data as part of 
 
 The save/status/refresh workflow was manually reported working on 2026-10-24. The negative authorization cases still need explicit verification.
 
-## Planned Chrome extension development
+## Chrome extension development and smoke testing
 
-The browser-assisted ATS extension is planned but is not implemented yet.
-Do not treat these steps as an existing setup procedure.
+A Chrome Manifest V3 extension with a Greenhouse-assisted preparation
+workflow is implemented under `extension/`. Load it as an unpacked extension
+in Chrome using that directory. The backend must be running and reachable at
+the development API URL configured by the extension.
 
-### Implementation order
+The backend issues a short-lived, single-use handoff only for an owned,
+approved execution. The extension redeems it and prepares supported fields
+after an explicit candidate action. Review every populated field on the
+employer page and complete unsupported fields manually.
 
-1. Add the backend database migration for extension handoff credentials.
-2. Implement authenticated handoff issuance for owned, approved executions.
-3. Implement atomic, single-use credential redemption with expiry checks.
-4. Add tests for ownership, approval, expiry, replay, invalidation, and
-   concurrent redemption.
-5. Create the Chrome Manifest V3 extension with separate background,
-   content-script, adapter, and shared modules.
-6. Implement Greenhouse detection and supported-field population first.
-7. Require an explicit candidate action before populating fields.
-8. Let the candidate review and correct every populated field.
-9. Keep unsupported fields, resume uploads, login, CAPTCHA, and human
-   verification under manual candidate control.
-10. Verify that form population does not start or complete an application
-    execution. The candidate must submit manually.
+A fresh end-to-end smoke test against a representative Greenhouse application
+form remains outstanding. Do not treat backend handoff tests or unit tests as
+a substitute for that browser-level validation. Lever and Ashby are not
+implemented and should wait until Greenhouse validation is complete.
 
 ### Security and testing boundaries
 
