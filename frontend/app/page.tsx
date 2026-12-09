@@ -274,7 +274,12 @@ function ProductPreview() {
                 <Briefcase size={18} weight="fill" />
               </span>
               <div>
-                <p className="text-sm font-extrabold">Application tracker</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="text-sm font-extrabold">Application tracker</p>
+                  <span className="rounded-full bg-violet/10 px-2 py-0.5 text-[9px] font-bold text-violet">
+                    Sample data
+                  </span>
+                </div>
                 <p className="mt-0.5 text-[11px] text-ink/45">
                   Your job-search workspace
                 </p>
