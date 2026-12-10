@@ -15,6 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.application import Application
+from app.models.application_status_history import ApplicationStatusHistory
 from app.models.application_campaign import ApplicationCampaign
 from app.models.application_batch import ApplicationBatch, ApplicationBatchItem
 from app.models.candidate_answer import CandidateAnswer
@@ -850,7 +851,7 @@ def complete_application_submission(
 
     # Only advance a saved application. Never downgrade an existing
     # applied, interview, offer, or rejected status.
-    db.execute(
+    application_result = db.execute(
         update(Application)
         .where(
             Application.id == execution.application_id,
@@ -862,6 +863,16 @@ def complete_application_submission(
             applied_at=submitted_at,
         )
     )
+
+    if application_result.rowcount == 1:
+        db.add(
+            ApplicationStatusHistory(
+                application_id=execution.application_id,
+                user_id=user_id,
+                from_status="saved",
+                to_status="applied",
+            )
+        )
 
     db.commit()
     db.refresh(execution)
