@@ -38,6 +38,13 @@ def create_automation_run(
             )
         )
         if existing is not None:
+            if (
+                existing.pipeline_type != pipeline_type.strip()
+                or existing.trigger_type != trigger_type
+            ):
+                raise ValueError(
+                    "The idempotency key is already used for a different automation run."
+                )
             return existing, False
 
     run = AutomationRun(
@@ -67,6 +74,13 @@ def create_automation_run(
                 )
             )
             if existing is not None:
+                if (
+                    existing.pipeline_type != pipeline_type.strip()
+                    or existing.trigger_type != trigger_type
+                ):
+                    raise ValueError(
+                        "The idempotency key is already used for a different automation run."
+                    )
                 return existing, False
 
         raise
@@ -116,9 +130,13 @@ def enqueue_automation_task(
     )
 
     if existing is not None:
-        if existing.user_id != user_id or existing.task_type != task_type:
+        if (
+            existing.user_id != user_id
+            or existing.task_type != task_type.strip()
+            or (existing.payload or {}) != (payload or {})
+        ):
             raise ValueError(
-                "The idempotency key is already used by a different task."
+                "The idempotency key is already used by a different task request."
             )
         return existing, False
 
@@ -151,9 +169,13 @@ def enqueue_automation_task(
         )
 
         if existing is not None:
-            if existing.user_id != user_id or existing.task_type != task_type:
+            if (
+                existing.user_id != user_id
+                or existing.task_type != task_type.strip()
+                or (existing.payload or {}) != (payload or {})
+            ):
                 raise ValueError(
-                    "The idempotency key is already used by a different task."
+                    "The idempotency key is already used by a different task request."
                 )
             return existing, False
 
