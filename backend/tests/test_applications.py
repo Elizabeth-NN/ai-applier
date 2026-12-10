@@ -81,6 +81,73 @@ def test_create_application_assigns_authenticated_owner(test_context):
     assert response.json()["status"] == "saved"
 
 
+def test_application_status_history_tracks_only_real_transitions(test_context):
+    client = test_context["client"]
+    db_factory = test_context["db_factory"]
+    job_id = create_job(db_factory)
+
+    created = client.post(
+        "/api/applications",
+        json={"job_id": job_id},
+    )
+    assert created.status_code == 201
+    application_id = created.json()["id"]
+
+    history_url = f"/api/applications/{application_id}/history"
+
+    initial_history = client.get(history_url)
+    assert initial_history.status_code == 200
+    assert [
+        (entry["from_status"], entry["to_status"])
+        for entry in initial_history.json()
+    ] == [(None, "saved")]
+
+    applied = client.patch(
+        f"/api/applications/{application_id}",
+        json={"status": "applied"},
+    )
+    assert applied.status_code == 200
+    assert applied.json()["applied_at"] is not None
+
+    with db_factory() as db:
+        application = db.get(Application, application_id)
+        original_applied_at = application.applied_at
+
+    interview = client.patch(
+        f"/api/applications/{application_id}",
+        json={"status": "interview"},
+    )
+    assert interview.status_code == 200
+
+    repeated = client.patch(
+        f"/api/applications/{application_id}",
+        json={"status": "interview"},
+    )
+    assert repeated.status_code == 200
+
+    notes_update = client.patch(
+        f"/api/applications/{application_id}",
+        json={"notes": "Preparing for the interview"},
+    )
+    assert notes_update.status_code == 200
+
+    history = client.get(history_url)
+    assert history.status_code == 200
+    assert [
+        (entry["from_status"], entry["to_status"])
+        for entry in history.json()
+    ] == [
+        (None, "saved"),
+        ("saved", "applied"),
+        ("applied", "interview"),
+    ]
+
+    with db_factory() as db:
+        application = db.get(Application, application_id)
+        assert application.status == "interview"
+        assert application.applied_at == original_applied_at
+
+
 def test_list_applications_only_returns_current_users_records(test_context):
     client = test_context["client"]
     db_factory = test_context["db_factory"]
