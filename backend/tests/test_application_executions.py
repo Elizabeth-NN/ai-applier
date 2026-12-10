@@ -1316,6 +1316,65 @@ def test_extension_handoff_wrong_job_url_does_not_consume_token(
     assert correct_page.status_code == 200
 
 
+def test_extension_handoff_accepts_trailing_slash_and_fragment(
+    execution_context,
+):
+    client = execution_context["client"]
+    execution_id = approve_greenhouse_execution_for_test(execution_context)
+
+    issued = client.post(
+        f"/api/application-executions/{execution_id}/extension-handoff"
+    )
+    assert issued.status_code == 200
+
+    response = client.post(
+        "/api/extension-handoffs/redeem",
+        json={
+            "token": issued.json()["token"],
+            "active_url": (
+                "https://boards.greenhouse.io/example/jobs/123/#application"
+            ),
+        },
+    )
+
+    assert response.status_code == 200
+
+
+@pytest.mark.parametrize(
+    "active_url",
+    [
+        "https://boards.greenhouse.io/example/jobs/123?source=other",
+        "https://boards.greenhouse.io.attacker.example/example/jobs/123",
+        "http://boards.greenhouse.io/example/jobs/123",
+        "https://boards.greenhouse.io:444/example/jobs/123",
+    ],
+)
+def test_extension_handoff_rejects_unsafe_or_nonmatching_urls(
+    execution_context,
+    active_url,
+):
+    client = execution_context["client"]
+    execution_id = approve_greenhouse_execution_for_test(execution_context)
+
+    issued = client.post(
+        f"/api/application-executions/{execution_id}/extension-handoff"
+    )
+    assert issued.status_code == 200
+    token = issued.json()["token"]
+
+    response = client.post(
+        "/api/extension-handoffs/redeem",
+        json={"token": token, "active_url": active_url},
+    )
+
+    assert response.status_code == 409
+
+    with execution_context["db_factory"]() as db:
+        execution = db.get(ApplicationExecution, execution_id)
+        assert execution.extension_handoff_token_hash is not None
+        assert execution.extension_handoff_redeemed_at is None
+
+
 def test_extension_handoff_rejects_invalid_token(execution_context):
     response = execution_context["client"].post(
         "/api/extension-handoffs/redeem",
