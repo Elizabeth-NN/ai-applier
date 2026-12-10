@@ -64,6 +64,18 @@ def test_create_run_returns_existing_run_for_duplicate_key(db):
     assert db.query(AutomationRun).count() == 1
 
 
+def test_create_run_rejects_same_key_for_different_pipeline(db):
+    create_run(db)
+
+    with pytest.raises(ValueError, match="different automation run"):
+        create_automation_run(
+            db,
+            user_id="user-1",
+            pipeline_type="himalayas_ingestion",
+            idempotency_key="run-1",
+        )
+
+
 def test_create_run_keeps_users_isolated(db):
     first, created_first = create_run(db, user_id="user-1")
     second, created_second = create_run(db, user_id="user-2")
@@ -93,7 +105,7 @@ def test_global_run_rejects_idempotency_key(db):
         )
 
 
-def test_enqueue_task_returns_existing_task_without_overwriting_payload(db):
+def test_enqueue_task_returns_existing_task_for_matching_request(db):
     run, _ = create_run(db)
 
     first, created_first = enqueue_automation_task(
@@ -111,13 +123,37 @@ def test_enqueue_task_returns_existing_task_without_overwriting_payload(db):
         user_id="user-1",
         task_type="screen_jobs",
         idempotency_key="screen-1",
-        payload={"resume_id": 99},
+        payload={"resume_id": 10},
     )
 
     assert created_first is True
     assert created_second is False
     assert first.id == second.id
     assert second.payload == {"resume_id": 10}
+    assert db.query(AutomationTask).count() == 1
+
+
+def test_enqueue_task_rejects_same_key_for_different_payload(db):
+    run, _ = create_run(db)
+    enqueue_automation_task(
+        db,
+        run_id=run.id,
+        user_id="user-1",
+        task_type="screen_jobs",
+        idempotency_key="screen-1",
+        payload={"resume_id": 10},
+    )
+
+    with pytest.raises(ValueError, match="different task request"):
+        enqueue_automation_task(
+            db,
+            run_id=run.id,
+            user_id="user-1",
+            task_type="screen_jobs",
+            idempotency_key="screen-1",
+            payload={"resume_id": 99},
+        )
+
     assert db.query(AutomationTask).count() == 1
 
 
