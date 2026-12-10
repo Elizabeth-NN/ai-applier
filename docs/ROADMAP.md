@@ -31,7 +31,7 @@
 - [~] Add pagination and predictable API validation/error responses where needed; execution listing supports `skip` and `limit`.
 - [~] Review database constraints, migrations, indexes, and transaction behavior incrementally.
 - [x] Add backend tests for authentication, ownership, and core application workflows.
-- [ ] Audit all dashboard statistics against clearly defined source data.
+- [x] Audit all dashboard statistics against clearly defined source data.
 
 **Exit gate:** core job/application operations pass automated tests, including negative authorization tests.
 
