@@ -120,7 +120,7 @@ export default function Insights() {
       skip += page.length;
     }
 
-    setApplications(allApplications);
+    return allApplications;
   }, [getToken]);
 
   useEffect(() => {
@@ -133,7 +133,10 @@ export default function Insights() {
       setError("");
 
       try {
-        await loadData();
+        const loadedApplications = await loadData();
+        if (!cancelled) {
+          setApplications(loadedApplications);
+        }
       } catch (err) {
         if (!cancelled) {
           setError(
