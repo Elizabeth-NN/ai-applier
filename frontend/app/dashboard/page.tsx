@@ -2645,7 +2645,7 @@ export default function DashboardPage() {
         ),
       );
 
-      if (selectedApplicationId === applicationId) {
+      if (selectedApplicationIdRef.current === applicationId) {
         void loadApplicationHistory(applicationId);
       }
 
