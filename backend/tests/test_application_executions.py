@@ -720,7 +720,7 @@ def test_complete_submission_records_confirmed_success(execution_context):
         transitions = db.scalars(
             select(ApplicationStatusHistory).where(
                 ApplicationStatusHistory.application_id == application.id,
-                ApplicationStatusHistory.user_id == execution_context["user_id"],
+                ApplicationStatusHistory.user_id == execution_context["current_user"]["id"],
                 ApplicationStatusHistory.from_status == "saved",
                 ApplicationStatusHistory.to_status == "applied",
             )
