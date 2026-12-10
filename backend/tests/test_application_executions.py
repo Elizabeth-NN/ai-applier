@@ -13,6 +13,7 @@ from app.db.dependencies import get_db
 from app.db.session import Base
 from app.main import app
 from app.models.application import Application
+from app.models.application_status_history import ApplicationStatusHistory
 from app.models.application_execution import ApplicationExecution
 from app.models.application_campaign import ApplicationCampaign
 from app.models.candidate_answer import CandidateAnswer
@@ -715,6 +716,16 @@ def test_complete_submission_records_confirmed_success(execution_context):
         )
         assert application.status == "applied"
         assert application.applied_at is not None
+
+        transitions = db.scalars(
+            select(ApplicationStatusHistory).where(
+                ApplicationStatusHistory.application_id == application.id,
+                ApplicationStatusHistory.user_id == execution_context["user_id"],
+                ApplicationStatusHistory.from_status == "saved",
+                ApplicationStatusHistory.to_status == "applied",
+            )
+        ).all()
+        assert len(transitions) == 1
 
 
 def test_complete_submission_allows_missing_reference(execution_context):
