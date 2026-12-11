@@ -27,8 +27,8 @@
 
 - [~] Audit ownership checks across user-owned resources; protected routes derive identity from the authenticated user, with targeted cross-user tests.
 - [~] Verify unauthenticated, expired-token, and cross-user behavior; broader negative authorization coverage remains to be completed.
-- [~] Review duplicate-application and idempotency behavior; complete a consistent product-wide duplicate policy.
-- [~] Add pagination and predictable API validation/error responses where needed; execution listing supports `skip` and `limit`.
+- [x] Review duplicate-application and idempotency behavior; define and test consistent duplicate policies for the audited workflows.
+- [x] Add bounded pagination and predictable validation for audited list/search endpoints; cover pagination boundaries and deterministic ordering with regression tests.
 - [~] Review database constraints, migrations, indexes, and transaction behavior incrementally.
 - [x] Add backend tests for authentication, ownership, and core application workflows.
 - [x] Audit all dashboard statistics against clearly defined source data.

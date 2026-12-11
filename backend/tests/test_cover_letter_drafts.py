@@ -323,3 +323,13 @@ def test_draft_list_uses_id_as_tiebreaker_for_equal_timestamps(test_context):
     second_page = client.get("/api/cover-letter-drafts?skip=1&limit=1")
     assert [item["id"] for item in full_page.json()] == sorted([first_id, second_id], reverse=True)
     assert [item["id"] for item in second_page.json()] == [min(first_id, second_id)]
+
+
+def test_cover_letter_drafts_list_rejects_invalid_pagination(test_context):
+    client = test_context["client"]
+
+    invalid_limit = client.get("/api/cover-letter-drafts", params={"limit": 101})
+    negative_skip = client.get("/api/cover-letter-drafts", params={"skip": -1})
+
+    assert invalid_limit.status_code == 422
+    assert negative_skip.status_code == 422
