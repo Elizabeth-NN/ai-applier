@@ -71,7 +71,7 @@ def list_cover_letter_drafts(
     statement = (
         select(CoverLetterDraft)
         .where(CoverLetterDraft.user_id == user_id)
-        .order_by(CoverLetterDraft.updated_at.desc())
+        .order_by(CoverLetterDraft.updated_at.desc(), CoverLetterDraft.id.desc())
         .offset(skip)
         .limit(limit)
     )

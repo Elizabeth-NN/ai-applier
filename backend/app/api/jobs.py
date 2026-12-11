@@ -208,7 +208,7 @@ def list_jobs(
 ):
     statement = (
         select(Job)
-        .order_by(Job.created_at.desc())
+        .order_by(Job.created_at.desc(), Job.id.desc())
         .offset(skip)
         .limit(limit)
     )
