@@ -64,7 +64,7 @@ def list_candidate_answers(
     statement = (
         select(CandidateAnswer)
         .where(CandidateAnswer.user_id == user_id)
-        .order_by(CandidateAnswer.updated_at.desc())
+        .order_by(CandidateAnswer.updated_at.desc(), CandidateAnswer.id.desc())
         .offset(skip)
         .limit(limit)
     )

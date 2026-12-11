@@ -92,7 +92,7 @@ def list_applications(
     statement = (
         select(Application)
         .where(Application.user_id == user_id)
-        .order_by(Application.created_at.desc())
+        .order_by(Application.created_at.desc(), Application.id.desc())
         .offset(skip)
         .limit(limit)
     )
