@@ -1,7 +1,9 @@
+from datetime import datetime, timezone
+
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, update
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -117,6 +119,39 @@ def test_job_listing_is_public_and_supports_pagination(job_context):
     assert response.status_code == 200
     assert len(response.json()) == 1
 
+
+
+def test_job_listing_uses_id_as_tiebreaker_for_equal_timestamps(job_context):
+    first = job_context.post("/api/jobs", json=valid_job())
+    second_payload = valid_job()
+    second_payload["title"] = "Junior React Developer"
+    second = job_context.post("/api/jobs", json=second_payload)
+
+    assert first.status_code == 201
+    assert second.status_code == 201
+
+    first_id = first.json()["id"]
+    second_id = second.json()["id"]
+    shared_timestamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+    with job_context.testing_session() as db:
+        db.execute(
+            update(Job)
+            .where(Job.id.in_([first_id, second_id]))
+            .values(created_at=shared_timestamp)
+        )
+        db.commit()
+
+    full_page = job_context.get("/api/jobs?skip=0&limit=2")
+    second_page = job_context.get("/api/jobs?skip=1&limit=1")
+
+    assert full_page.status_code == 200
+    assert [job["id"] for job in full_page.json()] == sorted(
+        [first_id, second_id],
+        reverse=True,
+    )
+    assert second_page.status_code == 200
+    assert [job["id"] for job in second_page.json()] == [min(first_id, second_id)]
 
 def test_invalid_pagination_is_rejected(job_context):
     assert job_context.get("/api/jobs?skip=-1").status_code == 422
