@@ -1,8 +1,9 @@
 from collections.abc import Generator
+from datetime import datetime, timezone
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, update
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -770,3 +771,24 @@ def test_prepare_batch_skips_items_with_existing_execution(test_context):
     with test_context["db_factory"]() as db:
         executions = db.scalars(select(ApplicationExecution)).all()
         assert len(executions) == 1
+
+
+def test_batch_list_uses_id_as_tiebreaker_for_equal_timestamps(test_context):
+    client = test_context["client"]
+    first_job_id = create_saved_job(test_context)
+    second_job_id = create_saved_job(test_context)
+    first = create_batch(client, [first_job_id])
+    second = create_batch(client, [second_job_id])
+    assert first.status_code == 201
+    assert second.status_code == 201
+
+    first_id, second_id = first.json()["id"], second.json()["id"]
+    shared_timestamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    with test_context["db_factory"]() as db:
+        db.execute(update(ApplicationBatch).where(ApplicationBatch.id.in_([first_id, second_id])).values(created_at=shared_timestamp))
+        db.commit()
+
+    full_page = client.get("/api/application-batches?skip=0&limit=2")
+    second_page = client.get("/api/application-batches?skip=1&limit=1")
+    assert [item["id"] for item in full_page.json()] == sorted([first_id, second_id], reverse=True)
+    assert [item["id"] for item in second_page.json()] == [min(first_id, second_id)]
