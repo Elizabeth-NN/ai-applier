@@ -161,7 +161,7 @@ def list_application_batches(
             )
         )
         .where(ApplicationBatch.user_id == user_id)
-        .order_by(ApplicationBatch.created_at.desc())
+        .order_by(ApplicationBatch.created_at.desc(), ApplicationBatch.id.desc())
         .offset(skip)
         .limit(limit)
     )
