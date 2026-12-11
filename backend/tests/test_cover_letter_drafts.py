@@ -1,9 +1,10 @@
 from collections.abc import Generator
+from datetime import datetime, timezone
 
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, update
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -12,6 +13,7 @@ from app.db.dependencies import get_db
 from app.db.session import Base
 from app.main import app
 from app.models.application import Application
+from app.models.cover_letter_draft import CoverLetterDraft
 from app.models.job import Job
 
 
@@ -299,3 +301,25 @@ def test_update_rejects_empty_payload(test_context):
     )
 
     assert response.status_code == 422
+
+
+def test_draft_list_uses_id_as_tiebreaker_for_equal_timestamps(test_context):
+    client = test_context["client"]
+    db_factory = test_context["db_factory"]
+    first_application_id = create_saved_application(db_factory)
+    second_application_id = create_saved_application(db_factory)
+    first = create_draft(client, first_application_id, "First draft")
+    second = create_draft(client, second_application_id, "Second draft")
+    assert first.status_code == 201
+    assert second.status_code == 201
+
+    first_id, second_id = first.json()["id"], second.json()["id"]
+    shared_timestamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    with db_factory() as db:
+        db.execute(update(CoverLetterDraft).where(CoverLetterDraft.id.in_([first_id, second_id])).values(updated_at=shared_timestamp))
+        db.commit()
+
+    full_page = client.get("/api/cover-letter-drafts?skip=0&limit=2")
+    second_page = client.get("/api/cover-letter-drafts?skip=1&limit=1")
+    assert [item["id"] for item in full_page.json()] == sorted([first_id, second_id], reverse=True)
+    assert [item["id"] for item in second_page.json()] == [min(first_id, second_id)]
