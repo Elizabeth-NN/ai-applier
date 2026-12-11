@@ -1,9 +1,10 @@
 from collections.abc import Generator
+from datetime import datetime, timezone
 
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, update
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -11,6 +12,7 @@ from app.core.auth import require_user
 from app.db.dependencies import get_db
 from app.db.session import Base
 from app.main import app
+from app.models.candidate_answer import CandidateAnswer
 
 
 @pytest.fixture
@@ -397,3 +399,22 @@ def test_update_without_aliases_preserves_existing_aliases(test_context):
         "Tell us about your Python experience"
     ]
     assert updated.json()["is_approved"] is False
+
+
+def test_answer_list_uses_id_as_tiebreaker_for_equal_timestamps(test_context):
+    client = test_context["client"]
+    first = create_answer(client, question_key="first_question")
+    second = create_answer(client, question_key="second_question")
+    assert first.status_code == 201
+    assert second.status_code == 201
+
+    first_id, second_id = first.json()["id"], second.json()["id"]
+    shared_timestamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    with test_context["db_factory"]() as db:
+        db.execute(update(CandidateAnswer).where(CandidateAnswer.id.in_([first_id, second_id])).values(updated_at=shared_timestamp))
+        db.commit()
+
+    full_page = client.get("/api/candidate-answers?skip=0&limit=2")
+    second_page = client.get("/api/candidate-answers?skip=1&limit=1")
+    assert [item["id"] for item in full_page.json()] == sorted([first_id, second_id], reverse=True)
+    assert [item["id"] for item in second_page.json()] == [min(first_id, second_id)]
