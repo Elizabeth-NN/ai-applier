@@ -78,7 +78,7 @@ def list_application_campaigns(
     statement = (
         select(ApplicationCampaign)
         .where(ApplicationCampaign.user_id == user_id)
-        .order_by(ApplicationCampaign.created_at.desc())
+        .order_by(ApplicationCampaign.created_at.desc(), ApplicationCampaign.id.desc())
         .offset(skip)
         .limit(limit)
     )
