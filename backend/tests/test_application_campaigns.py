@@ -3,7 +3,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, update
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -391,3 +391,22 @@ def test_update_campaign_rejects_null_status(campaign_context):
     unchanged = client.get(f"/api/application-campaigns/{campaign_id}")
     assert unchanged.status_code == 200
     assert unchanged.json()["status"] == "draft"
+
+
+def test_campaign_list_uses_id_as_tiebreaker_for_equal_timestamps(campaign_context):
+    client = campaign_context["client"]
+    first = create_campaign(client, name="First campaign")
+    second = create_campaign(client, name="Second campaign")
+    assert first.status_code == 201
+    assert second.status_code == 201
+
+    first_id, second_id = first.json()["id"], second.json()["id"]
+    shared_timestamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    with campaign_context["db_factory"]() as db:
+        db.execute(update(ApplicationCampaign).where(ApplicationCampaign.id.in_([first_id, second_id])).values(created_at=shared_timestamp))
+        db.commit()
+
+    full_page = client.get("/api/application-campaigns?skip=0&limit=2")
+    second_page = client.get("/api/application-campaigns?skip=1&limit=1")
+    assert [item["id"] for item in full_page.json()] == sorted([first_id, second_id], reverse=True)
+    assert [item["id"] for item in second_page.json()] == [min(first_id, second_id)]
