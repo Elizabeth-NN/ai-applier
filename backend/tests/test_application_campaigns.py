@@ -410,3 +410,13 @@ def test_campaign_list_uses_id_as_tiebreaker_for_equal_timestamps(campaign_conte
     second_page = client.get("/api/application-campaigns?skip=1&limit=1")
     assert [item["id"] for item in full_page.json()] == sorted([first_id, second_id], reverse=True)
     assert [item["id"] for item in second_page.json()] == [min(first_id, second_id)]
+
+
+def test_application_campaigns_list_rejects_invalid_pagination(campaign_context):
+    client = campaign_context["client"]
+
+    invalid_limit = client.get("/api/application-campaigns", params={"limit": 101})
+    negative_skip = client.get("/api/application-campaigns", params={"skip": -1})
+
+    assert invalid_limit.status_code == 422
+    assert negative_skip.status_code == 422
