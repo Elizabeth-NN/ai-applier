@@ -1,9 +1,10 @@
 from collections.abc import Generator
+from datetime import datetime, timezone
 
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, update
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -345,3 +346,26 @@ def test_updating_nonexistent_application_returns_404(test_context):
 
     assert response.status_code == 404
     assert response.json()["detail"] == "Application not found"
+
+
+def test_application_list_uses_id_as_tiebreaker_for_equal_timestamps(test_context):
+    client = test_context["client"]
+    db_factory = test_context["db_factory"]
+    first_job_id = create_job(db_factory)
+    second_job_id = create_job(db_factory)
+
+    first = client.post("/api/applications", json={"job_id": first_job_id})
+    second = client.post("/api/applications", json={"job_id": second_job_id})
+    assert first.status_code == 201
+    assert second.status_code == 201
+
+    first_id, second_id = first.json()["id"], second.json()["id"]
+    shared_timestamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    with db_factory() as db:
+        db.execute(update(Application).where(Application.id.in_([first_id, second_id])).values(created_at=shared_timestamp))
+        db.commit()
+
+    full_page = client.get("/api/applications?skip=0&limit=2")
+    second_page = client.get("/api/applications?skip=1&limit=1")
+    assert [item["id"] for item in full_page.json()] == sorted([first_id, second_id], reverse=True)
+    assert [item["id"] for item in second_page.json()] == [min(first_id, second_id)]
