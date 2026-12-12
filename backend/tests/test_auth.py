@@ -93,3 +93,53 @@ def test_missing_user_id_is_rejected(monkeypatch):
         auth.require_admin(make_request())
 
     assert exc.value.status_code == 401
+
+
+def test_authenticated_user_is_accepted(monkeypatch):
+    mock_verified_claims(monkeypatch, {"sub": "user_regular"})
+
+    assert auth.require_user(make_request()) == "user_regular"
+
+
+@pytest.mark.parametrize(
+    ("payload", "signed_in"),
+    [
+        ({"sub": "user_regular"}, False),
+        ({}, True),
+        ({"sub": ""}, True),
+        (None, True),
+    ],
+)
+def test_invalid_user_claims_are_rejected(monkeypatch, payload, signed_in):
+    mock_verified_claims(monkeypatch, payload, signed_in=signed_in)
+
+    with pytest.raises(HTTPException) as exc:
+        auth.require_user(make_request())
+
+    assert exc.value.status_code == 401
+
+
+def test_clerk_authentication_uses_restricted_session_configuration(monkeypatch):
+    captured = {}
+
+    def fake_authenticate_request(request, options):
+        captured["options"] = options
+        return SimpleNamespace(is_signed_in=True, payload={"sub": "user_regular"})
+
+    monkeypatch.setattr(auth, "authenticate_request", fake_authenticate_request)
+    monkeypatch.setattr(auth.settings, "clerk_secret_key", "test-clerk-secret")
+    monkeypatch.setattr(
+        auth.settings,
+        "frontend_origins",
+        " https://app.example.com/, http://localhost:3000 ",
+    )
+
+    assert auth.require_user(make_request()) == "user_regular"
+
+    options = captured["options"]
+    assert options.secret_key == "test-clerk-secret"
+    assert options.authorized_parties == [
+        "https://app.example.com",
+        "http://localhost:3000",
+    ]
+    assert options.accepts_token == ["session_token"]
