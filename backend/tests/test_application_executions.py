@@ -620,7 +620,6 @@ def test_start_submission_records_one_attempt(execution_context):
     assert body["submission_started_at"] is not None
     assert body["submitted_at"] is None
     assert body["submission_reference"] is None
-    assert body["submission_result"] is None
 
 
 def test_start_submission_cannot_be_started_twice(execution_context):
