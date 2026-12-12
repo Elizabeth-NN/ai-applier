@@ -103,7 +103,6 @@ class ApplicationExecutionRead(BaseModel):
     submission_attempt_id: str | None
     submission_started_at: datetime | None
     submission_reference: str | None
-    submission_result: dict[str, Any] | None
     failure_reason: str | None
 
     created_at: datetime

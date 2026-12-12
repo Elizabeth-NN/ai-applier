@@ -1075,6 +1075,7 @@ def test_get_execution_returns_full_snapshot_only_to_owner(execution_context):
     assert response.status_code == 200
     assert response.json()["id"] == execution_id
     assert response.json()["resume_sha256"]
+    assert "submission_result" not in response.json()
     assert response.json()["job_snapshot"]["title"] == "Junior Python Developer"
 
     execution_context["current_user"]["id"] = "user_test_2"
