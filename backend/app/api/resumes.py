@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.core.auth import CurrentUser
 from app.db.dependencies import get_db
+from app.models.automation_run import AutomationRun
 from app.models.resume import Resume
 from app.services import resume_storage
 
@@ -797,13 +798,32 @@ def delete_resume(
 ):
     # Include pending records so a repeated DELETE can finish interrupted cleanup.
     resume = db.scalar(
-        select(Resume).where(
+        select(Resume)
+        .where(
             Resume.id == resume_id,
             Resume.user_id == user_id,
         )
+        .with_for_update()
     )
     if resume is None:
         raise HTTPException(status_code=404, detail="Resume not found")
+
+    active_run = db.scalar(
+        select(AutomationRun.id).where(
+            AutomationRun.user_id == user_id,
+            AutomationRun.pipeline_type == "job_screening",
+            AutomationRun.status.in_(["queued", "running"]),
+            AutomationRun.summary["resume_id"].as_integer() == resume_id,
+        )
+    )
+    if active_run is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "This resume cannot be deleted while its job-screening run "
+                "is queued or running. Cancel or wait for the run to finish."
+            ),
+        )
 
     storage_key = resume.storage_key
 

@@ -828,11 +828,13 @@ def start_job_screening(
 ):
     """Queue durable screening of the full job corpus for an owned resume."""
     resume = db.scalar(
-        select(Resume).where(
+        select(Resume)
+        .where(
             Resume.id == payload.resume_id,
             Resume.user_id == user_id,
             Resume.deletion_pending.is_(False),
         )
+        .with_for_update()
     )
 
     if resume is None:
