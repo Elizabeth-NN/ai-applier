@@ -729,6 +729,59 @@ def test_prepare_batch_creates_reviewable_executions(test_context):
         }
 
 
+
+def test_prepare_batch_continues_after_an_item_fails(test_context, monkeypatch):
+    from fastapi import HTTPException
+    import app.api.application_batches as batches_api
+
+    client = test_context["client"]
+    first_job = create_saved_job(test_context)
+    second_job = create_saved_job(test_context)
+
+    created = create_batch(client, [first_job, second_job])
+    assert created.status_code == 201
+    approved = approve_selected_items(client, created.json())
+
+    original_prepare = batches_api.prepare_application_execution
+    calls = 0
+
+    def fail_first_item(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise HTTPException(
+                status_code=422,
+                detail="Simulated preparation failure",
+            )
+        return original_prepare(*args, **kwargs)
+
+    monkeypatch.setattr(
+        batches_api,
+        "prepare_application_execution",
+        fail_first_item,
+    )
+
+    response = client.post(
+        f"/api/application-batches/{approved['id']}/prepare",
+        json={"resume_id": test_context["resume_id"]},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["prepared_count"] == 1
+    assert body["already_prepared_count"] == 0
+    assert body["failed_count"] == 1
+    assert [item["status"] for item in body["items"]] == [
+        "failed",
+        "prepared",
+    ]
+    assert body["items"][0]["reason"] == "Simulated preparation failure"
+
+    with test_context["db_factory"]() as db:
+        executions = db.scalars(select(ApplicationExecution)).all()
+        assert len(executions) == 1
+        assert executions[0].batch_item_id == approved["items"][1]["id"]
+
 def test_prepare_batch_rejects_unapproved_batch(test_context):
     client = test_context["client"]
     job_id = create_saved_job(test_context)
