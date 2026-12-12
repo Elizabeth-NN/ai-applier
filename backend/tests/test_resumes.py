@@ -14,6 +14,7 @@ from app.core.auth import require_user
 from app.db.dependencies import get_db
 from app.db.session import Base
 from app.main import app
+from app.models.automation_run import AutomationRun
 from app.models.resume import Resume
 import app.api.resumes as resumes_api
 
@@ -177,6 +178,73 @@ def test_delete_removes_record_and_file(resume_context):
     assert response.status_code == 204
     assert not stored_path.exists()
     assert client.get("/api/resumes").json() == []
+
+
+def test_delete_allows_resume_with_unrelated_active_screening_run(
+    resume_context,
+):
+    client = resume_context["client"]
+    first = upload(client, "first-resume.pdf", b"%PDF-1.7\\nfirst")
+    second = upload(client, "second-resume.pdf", b"%PDF-1.7\\nsecond")
+    assert first.status_code == 201
+    assert second.status_code == 201
+    first_id = first.json()["id"]
+    second_id = second.json()["id"]
+
+    with resume_context["factory"]() as db:
+        db.add(AutomationRun(
+            user_id="user_test_1",
+            pipeline_type="job_screening",
+            trigger_type="manual",
+            status="running",
+            summary={"resume_id": second_id},
+        ))
+        db.commit()
+        first_record = db.get(Resume, first_id)
+        first_path = resume_context["storage"] / first_record.storage_key
+
+    response = client.delete(f"/api/resumes/{first_id}")
+
+    assert response.status_code == 204
+    assert not first_path.exists()
+
+    with resume_context["factory"]() as db:
+        assert db.get(Resume, first_id) is None
+        assert db.get(Resume, second_id) is not None
+
+
+@pytest.mark.parametrize("run_status", ["queued", "running"])
+def test_delete_rejects_resume_with_active_screening_run(
+    resume_context, run_status
+):
+    client = resume_context["client"]
+    created = upload(client, "screening-resume.pdf", b"%PDF-1.7\\nscreening")
+    assert created.status_code == 201
+    resume_id = created.json()["id"]
+
+    with resume_context["factory"]() as db:
+        db.add(AutomationRun(
+            user_id="user_test_1",
+            pipeline_type="job_screening",
+            trigger_type="manual",
+            status=run_status,
+            summary={"resume_id": resume_id},
+        ))
+        db.commit()
+        record = db.get(Resume, resume_id)
+        stored_path = resume_context["storage"] / record.storage_key
+
+    response = client.delete(f"/api/resumes/{resume_id}")
+
+    assert response.status_code == 409
+    assert "screening run" in response.json()["detail"]
+    assert stored_path.is_file()
+    assert client.get("/api/resumes").json()[0]["id"] == resume_id
+
+    with resume_context["factory"]() as db:
+        record = db.get(Resume, resume_id)
+        assert record is not None
+        assert record.deletion_pending is False
 
 
 def test_delete_storage_failure_leaves_pending_record_and_retry_recovers(
