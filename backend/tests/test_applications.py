@@ -379,3 +379,25 @@ def test_applications_list_rejects_invalid_pagination(test_context):
 
     assert invalid_limit.status_code == 422
     assert negative_skip.status_code == 422
+
+
+
+def test_user_cannot_read_another_users_application_history(test_context):
+    client = test_context["client"]
+    job_id = create_job(test_context["db_factory"])
+
+    created = client.post(
+        "/api/applications",
+        json={"job_id": job_id},
+    )
+    assert created.status_code == 201
+    application_id = created.json()["id"]
+
+    test_context["current_user"]["id"] = "different_user"
+
+    response = client.get(
+        f"/api/applications/{application_id}/history"
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Application not found"
