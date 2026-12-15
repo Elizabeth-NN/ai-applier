@@ -9,7 +9,6 @@ from pydantic import (
     field_validator,
 )
 
-from app.schemas.job import JobRead
 
 
 BatchStatus = Literal["draft", "approved", "archived"]
@@ -111,6 +110,22 @@ class ApplicationBatchPrepareRead(BaseModel):
     items: list[ApplicationBatchPrepareItemResult]
 
 
+class ApplicationBatchJobRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    title: str
+    company: str
+    location: str | None
+    application_url: str | None
+    remote_type: str | None
+    eligible_countries: list[str] | None
+    eligibility_status: str
+    eligibility_evidence_url: str | None
+    listing_status: str
+    created_at: datetime
+
+
 class ApplicationBatchItemRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -119,7 +134,7 @@ class ApplicationBatchItemRead(BaseModel):
     selected: bool
     approved_at: datetime | None
     created_at: datetime
-    job: JobRead
+    job: ApplicationBatchJobRead
 
 
 class ApplicationBatchRead(BaseModel):
