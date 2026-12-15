@@ -140,9 +140,13 @@ def update_application(
     user_id: CurrentUser,
     db: Session = Depends(get_db),
 ):
-    statement = select(Application).where(
-        Application.id == application_id,
-        Application.user_id == user_id,
+    statement = (
+        select(Application)
+        .where(
+            Application.id == application_id,
+            Application.user_id == user_id,
+        )
+        .with_for_update()
     )
     application = db.scalar(statement)
 
