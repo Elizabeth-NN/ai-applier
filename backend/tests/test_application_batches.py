@@ -150,6 +150,22 @@ def test_create_batch_contains_saved_jobs_unselected_by_default(test_context):
     assert all(item["selected"] is False for item in body["items"])
     assert all(item["approved_at"] is None for item in body["items"])
 
+    nested_job = body["items"][0]["job"]
+    assert set(nested_job) == {
+        "id",
+        "title",
+        "company",
+        "location",
+        "application_url",
+        "remote_type",
+        "eligible_countries",
+        "eligibility_status",
+        "eligibility_evidence_url",
+        "listing_status",
+        "created_at",
+    }
+    assert nested_job["title"] == "Junior Python Developer"
+
 
 def test_batch_rejects_duplicate_job_ids(test_context):
     job_id = create_saved_job(test_context)
