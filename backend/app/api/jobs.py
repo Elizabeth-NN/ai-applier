@@ -44,6 +44,7 @@ from app.schemas.job import (
     EligibilityVerificationRequest,
     JobCreate,
     JobRead,
+    PublicJobRead,
     JobSearchResult,
     ResumeJobMatchResult,
     JobScreeningResult,
@@ -200,7 +201,7 @@ def create_job(
     return job
 
 
-@router.get("", response_model=list[JobRead])
+@router.get("", response_model=list[PublicJobRead])
 def list_jobs(
     skip: int = Query(default=0, ge=0),
     limit: int = Query(default=20, ge=1, le=100),
@@ -342,7 +343,7 @@ def search_jobs(
 
     search_items = []
     for job in items:
-        job_data = JobRead.model_validate(job).model_dump()
+        job_data = PublicJobRead.model_validate(job).model_dump()
         relevance = score_job_relevance(
             {
                 "title": job.title,
@@ -1103,7 +1104,7 @@ def get_job_screening_run_results(
     }
 
 
-@router.get("/{job_id}", response_model=JobRead)
+@router.get("/{job_id}", response_model=PublicJobRead)
 def get_job(job_id: int, db: Session = Depends(get_db)):
     job = db.get(Job, job_id)
 
