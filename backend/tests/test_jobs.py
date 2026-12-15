@@ -168,6 +168,41 @@ def test_get_existing_job(job_context):
     assert response.json()["id"] == job_id
 
 
+def test_public_job_endpoints_omit_verification_attribution(job_context):
+    created = job_context.post("/api/jobs", json=valid_job())
+    assert created.status_code == 201
+    job_id = created.json()["id"]
+
+    with job_context.testing_session() as db:
+        db.execute(
+            update(Job)
+            .where(Job.id == job_id)
+            .values(eligibility_verified_by="internal_admin_identifier")
+        )
+        db.commit()
+
+    responses = [
+        job_context.get("/api/jobs"),
+        job_context.get("/api/jobs/search", params={"q": "Junior Python"}),
+        job_context.get(f"/api/jobs/{job_id}"),
+    ]
+
+    for response in responses:
+        assert response.status_code == 200
+        if "items" in response.json():
+            returned_jobs = response.json()["items"]
+        elif isinstance(response.json(), list):
+            returned_jobs = response.json()
+        else:
+            returned_jobs = [response.json()]
+
+        assert returned_jobs
+        assert all(
+            "eligibility_verified_by" not in job
+            for job in returned_jobs
+        )
+
+
 def test_get_missing_job_returns_404(job_context):
     response = job_context.get("/api/jobs/999999")
 
