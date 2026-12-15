@@ -397,3 +397,18 @@ def test_upload_database_and_storage_cleanup_failure_logs_orphan(
     assert stored_files[0].read_bytes() == b"%PDF-1.7\\norphan"
     assert "Failed to clean up resume storage" in caplog.text
     assert client.get("/api/resumes").json() == []
+
+
+
+def test_user_cannot_parse_another_users_resume(resume_context):
+    client = resume_context["client"]
+    created = upload(client, "private.pdf", b"%PDF-1.7\\nprivate")
+    assert created.status_code == 201
+    resume_id = created.json()["id"]
+
+    resume_context["user"]["id"] = "different_user"
+
+    response = client.get(f"/api/resumes/{resume_id}/parse")
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Resume not found"
