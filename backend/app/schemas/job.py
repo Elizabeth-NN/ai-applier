@@ -41,7 +41,9 @@ class ApplicationUrlUpdate(BaseModel):
 
         return value
 
-class JobRead(BaseModel):
+class PublicJobRead(BaseModel):
+    """Job fields safe to return from public browsing endpoints."""
+
     model_config = ConfigDict(from_attributes=True)
 
     id: int
@@ -60,7 +62,6 @@ class JobRead(BaseModel):
     eligibility_evidence_url: str | None
     eligibility_evidence: str | None
     eligibility_verified_at: datetime | None
-    eligibility_verified_by: str | None
     listing_status: str
     listing_status_checked_at: datetime | None
     published_at: datetime | None
@@ -69,8 +70,13 @@ class JobRead(BaseModel):
     created_at: datetime
 
 
+class JobRead(PublicJobRead):
+    """Full job response, including internal verification attribution."""
 
-class JobSearchItem(JobRead):
+    eligibility_verified_by: str | None
+
+
+class JobSearchItem(PublicJobRead):
     """A job with explainable, heuristic relevance metadata."""
 
     relevance_score: int = Field(ge=0, le=100)
