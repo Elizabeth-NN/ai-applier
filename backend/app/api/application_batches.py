@@ -474,6 +474,7 @@ def prepare_application_batch(
                 idempotency_key=f"batch-{batch.id}-item-{item.id}",
             )
         except HTTPException as exc:
+            db.rollback()
             results.append({
                 "batch_item_id": item.id,
                 "job_id": item.job_id,
