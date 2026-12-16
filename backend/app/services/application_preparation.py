@@ -304,30 +304,49 @@ def prepare_application_execution(
     batch_campaign_id = None
 
     if batch_item_id is not None:
-        batch_result = db.execute(
-            select(ApplicationBatchItem, ApplicationBatch.campaign_id)
-            .join(
-                ApplicationBatch,
-                ApplicationBatch.id == ApplicationBatchItem.batch_id,
-            )
+        batch_id_for_item = (
+            select(ApplicationBatchItem.batch_id)
             .where(
                 ApplicationBatchItem.id == batch_item_id,
                 ApplicationBatchItem.job_id == job.id,
-                ApplicationBatchItem.selected.is_(True),
-                ApplicationBatchItem.approved_at.is_not(None),
-                ApplicationBatch.user_id == user_id,
-                ApplicationBatch.status == "approved",
-                ApplicationBatch.approved_at.is_not(None),
             )
-        ).first()
+            .scalar_subquery()
+        )
+        batch = db.scalar(
+            select(ApplicationBatch)
+            .where(
+                ApplicationBatch.id == batch_id_for_item,
+                ApplicationBatch.user_id == user_id,
+            )
+            .with_for_update()
+        )
 
-        if batch_result is None:
+        if (
+            batch is None
+            or batch.status != "approved"
+            or batch.approved_at is None
+        ):
             raise HTTPException(
                 status_code=422,
                 detail="The batch item must be selected and approved in one of your approved batches.",
             )
 
-        batch_item, batch_campaign_id = batch_result
+        batch_item = db.scalar(
+            select(ApplicationBatchItem).where(
+                ApplicationBatchItem.id == batch_item_id,
+                ApplicationBatchItem.batch_id == batch.id,
+                ApplicationBatchItem.job_id == job.id,
+                ApplicationBatchItem.selected.is_(True),
+                ApplicationBatchItem.approved_at.is_not(None),
+            )
+        )
+        if batch_item is None:
+            raise HTTPException(
+                status_code=422,
+                detail="The batch item must be selected and approved in one of your approved batches.",
+            )
+
+        batch_campaign_id = batch.campaign_id
 
     if campaign_id is not None:
         campaign = db.scalar(
