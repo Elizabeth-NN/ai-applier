@@ -36,6 +36,8 @@ def _get_owned_batch(
     db: Session,
     batch_id: int,
     user_id: str,
+    *,
+    for_update: bool = False,
 ) -> ApplicationBatch:
     statement = (
         select(ApplicationBatch)
@@ -49,6 +51,9 @@ def _get_owned_batch(
             ApplicationBatch.user_id == user_id,
         )
     )
+    if for_update:
+        statement = statement.with_for_update()
+
     batch = db.scalar(statement)
 
     if batch is None:
@@ -188,7 +193,7 @@ def update_application_batch(
     user_id: CurrentUser,
     db: Session = Depends(get_db),
 ):
-    batch = _get_owned_batch(db, batch_id, user_id)
+    batch = _get_owned_batch(db, batch_id, user_id, for_update=True)
     _ensure_draft(batch)
 
     if not payload.model_fields_set:
@@ -215,7 +220,7 @@ def add_application_batch_items(
     user_id: CurrentUser,
     db: Session = Depends(get_db),
 ):
-    batch = _get_owned_batch(db, batch_id, user_id)
+    batch = _get_owned_batch(db, batch_id, user_id, for_update=True)
     _ensure_draft(batch)
 
     existing_job_ids = {item.job_id for item in batch.items}
@@ -277,7 +282,7 @@ def update_application_batch_item(
     user_id: CurrentUser,
     db: Session = Depends(get_db),
 ):
-    batch = _get_owned_batch(db, batch_id, user_id)
+    batch = _get_owned_batch(db, batch_id, user_id, for_update=True)
     _ensure_draft(batch)
 
     item = next(
@@ -306,7 +311,7 @@ def remove_application_batch_item(
     user_id: CurrentUser,
     db: Session = Depends(get_db),
 ):
-    batch = _get_owned_batch(db, batch_id, user_id)
+    batch = _get_owned_batch(db, batch_id, user_id, for_update=True)
     _ensure_draft(batch)
 
     item = next(
@@ -349,7 +354,7 @@ def approve_application_batch(
     user_id: CurrentUser,
     db: Session = Depends(get_db),
 ):
-    batch = _get_owned_batch(db, batch_id, user_id)
+    batch = _get_owned_batch(db, batch_id, user_id, for_update=True)
     _ensure_draft(batch)
 
     selected_items = [item for item in batch.items if item.selected]
@@ -513,7 +518,7 @@ def archive_application_batch(
     user_id: CurrentUser,
     db: Session = Depends(get_db),
 ):
-    batch = _get_owned_batch(db, batch_id, user_id)
+    batch = _get_owned_batch(db, batch_id, user_id, for_update=True)
 
     if batch.status != "approved":
         raise HTTPException(
