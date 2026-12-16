@@ -3,12 +3,14 @@
 import os
 import threading
 import uuid
+from datetime import datetime, timezone
 
 import pytest
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
+import app.models  # noqa: F401 - register all model tables and foreign keys
 from app.db.session import Base
 from app.models.application_batch import ApplicationBatch
 from app.models.job import Job
@@ -73,6 +75,7 @@ def test_archive_waits_for_batch_parent_row_lock(postgres_schema):
             user_id="postgres_lock_test_user",
             name="Lock serialization test",
             status="approved",
+            approved_at=datetime.now(timezone.utc),
         )
         db.add(batch)
         db.commit()
