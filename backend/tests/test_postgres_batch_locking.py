@@ -2,6 +2,7 @@
 
 import os
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 
@@ -95,6 +96,12 @@ def test_archive_waits_for_batch_parent_row_lock(postgres_schema):
 
     def archive_in_second_transaction():
         with session_factory() as db:
+            db.execute(
+                text(
+                    "SELECT set_config("
+                    "'application_name', 'batch_lock_test_worker', false)"
+                )
+            )
             started.set()
             try:
                 outcome["batch"] = archive_application_batch(
@@ -115,8 +122,31 @@ def test_archive_waits_for_batch_parent_row_lock(postgres_schema):
 
     try:
         assert started.wait(timeout=2), "Archive worker did not start."
-        assert not finished.wait(timeout=0.4), (
-            "Archive endpoint did not wait for the parent row lock."
+
+        blocked_on_lock = False
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with session_factory() as observer:
+                blocked_on_lock = observer.execute(
+                    text(
+                        """
+                        SELECT EXISTS (
+                            SELECT 1
+                            FROM pg_stat_activity
+                            WHERE application_name = 'batch_lock_test_worker'
+                              AND wait_event_type = 'Lock'
+                        )
+                        """
+                    )
+                ).scalar_one()
+            if blocked_on_lock:
+                break
+            if finished.is_set():
+                break
+            time.sleep(0.05)
+
+        assert blocked_on_lock, (
+            "Archive transaction was not observed waiting on a PostgreSQL lock."
         )
     finally:
         lock_holder.commit()
