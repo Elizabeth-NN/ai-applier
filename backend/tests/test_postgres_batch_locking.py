@@ -1,0 +1,128 @@
+"""Opt-in PostgreSQL integration tests for application-batch row locking."""
+
+import os
+import threading
+import uuid
+
+import pytest
+from sqlalchemy import create_engine, select, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.orm import sessionmaker
+
+from app.db.session import Base
+from app.models.application_batch import ApplicationBatch
+from app.models.job import Job
+from app.api.application_batches import archive_application_batch
+
+
+TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
+
+
+@pytest.fixture
+def postgres_schema():
+    if not TEST_DATABASE_URL:
+        pytest.skip("Set TEST_DATABASE_URL to run PostgreSQL integration tests.")
+
+    url = make_url(TEST_DATABASE_URL)
+    if url.get_backend_name() != "postgresql":
+        pytest.fail("TEST_DATABASE_URL must use PostgreSQL.")
+    if url.database != "ai_applier_test":
+        pytest.fail("PostgreSQL integration tests may only use ai_applier_test.")
+
+    admin_engine = create_engine(url)
+    schema = f"batch_lock_test_{uuid.uuid4().hex}"
+
+    try:
+        with admin_engine.begin() as connection:
+            connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+
+        test_engine = create_engine(
+            url,
+            connect_args={"options": f"-csearch_path={schema}"},
+            pool_size=3,
+            max_overflow=0,
+        )
+        Base.metadata.create_all(test_engine)
+        yield sessionmaker(
+            bind=test_engine,
+            autoflush=False,
+            expire_on_commit=False,
+        )
+    finally:
+        if "test_engine" in locals():
+            test_engine.dispose()
+        with admin_engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        admin_engine.dispose()
+
+
+def test_archive_waits_for_batch_parent_row_lock(postgres_schema):
+    session_factory = postgres_schema
+
+    with session_factory() as db:
+        job = Job(
+            title="PostgreSQL lock test",
+            company="Integration Test",
+            location="Remote",
+            source_url="https://example.com/postgres-lock-test",
+        )
+        db.add(job)
+        db.flush()
+
+        batch = ApplicationBatch(
+            user_id="postgres_lock_test_user",
+            name="Lock serialization test",
+            status="approved",
+        )
+        db.add(batch)
+        db.commit()
+        db.refresh(batch)
+        batch_id = batch.id
+
+    lock_holder = session_factory()
+    lock_holder.execute(
+        select(ApplicationBatch)
+        .where(ApplicationBatch.id == batch_id)
+        .with_for_update()
+    ).scalar_one()
+
+    started = threading.Event()
+    finished = threading.Event()
+    outcome = {}
+
+    def archive_in_second_transaction():
+        with session_factory() as db:
+            started.set()
+            try:
+                outcome["batch"] = archive_application_batch(
+                    batch_id,
+                    "postgres_lock_test_user",
+                    db,
+                )
+            except BaseException as exc:
+                outcome["error"] = exc
+            finally:
+                finished.set()
+
+    worker = threading.Thread(
+        target=archive_in_second_transaction,
+        daemon=True,
+    )
+    worker.start()
+
+    try:
+        assert started.wait(timeout=2), "Archive worker did not start."
+        assert not finished.wait(timeout=0.4), (
+            "Archive endpoint did not wait for the parent row lock."
+        )
+    finally:
+        lock_holder.commit()
+        lock_holder.close()
+
+    assert finished.wait(timeout=5), "Archive endpoint remained blocked."
+    worker.join(timeout=1)
+
+    if "error" in outcome:
+        raise outcome["error"]
+
+    assert outcome["batch"].status == "archived"
