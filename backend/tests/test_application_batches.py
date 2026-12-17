@@ -871,3 +871,20 @@ def test_application_batches_list_rejects_invalid_pagination(test_context):
 
     assert invalid_limit.status_code == 422
     assert negative_skip.status_code == 422
+
+
+def test_batch_routes_require_authentication(test_context):
+    def reject_user():
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    app.dependency_overrides[require_user] = reject_user
+    client = test_context["client"]
+
+    read_response = client.get("/api/application-batches")
+    write_response = client.post(
+        "/api/application-batches",
+        json={"name": "Unauthenticated batch", "job_ids": [1]},
+    )
+
+    assert read_response.status_code == 401
+    assert write_response.status_code == 401
