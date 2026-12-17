@@ -130,6 +130,32 @@ def test_generation_requires_gemini_api_key(test_context, monkeypatch):
     assert "GEMINI_API_KEY" in response.json()["detail"]
 
 
+
+def test_cannot_generate_for_another_users_application(
+    test_context, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("RESUME_STORAGE_DIR", str(tmp_path))
+    create_docx(tmp_path / "resume.docx")
+    application_id, resume_id = prepare_generation(
+        test_context, monkeypatch
+    )
+
+    with test_context["db_factory"]() as db:
+        application = db.get(Application, application_id)
+        application.user_id = "user_test_2"
+        db.commit()
+
+    captured = mock_gemini(monkeypatch)
+    response = test_context["client"].post(
+        "/api/cover-letter-generation",
+        json={"application_id": application_id, "resume_id": resume_id},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Application not found."
+    assert "url" not in captured
+
+
 def test_cannot_generate_with_another_users_resume(
     test_context, monkeypatch, tmp_path
 ):
