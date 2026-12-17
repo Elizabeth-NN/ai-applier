@@ -139,6 +139,26 @@ def create_candidate_profile(
         return profile.id
 
 
+
+def test_matching_and_screening_routes_require_authentication(match_context):
+    def reject_user():
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    app.dependency_overrides[require_user] = reject_user
+    client = match_context["client"]
+
+    responses = [
+        client.get("/api/jobs/matches?resume_id=1"),
+        client.get("/api/jobs/screen?resume_id=1"),
+        client.post("/api/jobs/screen/start", json={"resume_id": 1}),
+        client.post("/api/jobs/screen/runs/1/cancel"),
+    ]
+
+    assert [response.status_code for response in responses] == [
+        401, 401, 401, 401,
+    ]
+
+
 def test_matches_return_explanations_and_preserve_eligibility(match_context):
     resume_id = create_resume(match_context)
     job_id = create_job(
