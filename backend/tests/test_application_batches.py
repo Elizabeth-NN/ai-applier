@@ -335,6 +335,10 @@ def test_user_cannot_read_or_modify_another_users_batch(test_context):
         json={"selected": True},
     ).status_code == 404
 
+    assert client.delete(
+        f"/api/application-batches/{batch['id']}/items/{item_id}"
+    ).status_code == 404
+
     assert client.post(
         f"/api/application-batches/{batch['id']}/approve"
     ).status_code == 404
