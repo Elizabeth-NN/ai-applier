@@ -182,3 +182,21 @@ def test_provider_http_error_does_not_log_response_body(
     assert "403" in caplog.text
     assert "Gemini request failed" in caplog.text
     assert sensitive_provider_body not in caplog.text
+
+
+def test_cover_letter_generation_requires_authentication(test_context):
+    from fastapi import HTTPException
+    from app.core.auth import require_user
+    from app.main import app
+
+    def reject_user():
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    app.dependency_overrides[require_user] = reject_user
+
+    response = test_context["client"].post(
+        "/api/cover-letter-generation",
+        json={"application_id": 1, "resume_id": 1},
+    )
+
+    assert response.status_code == 401
