@@ -3,6 +3,7 @@ from collections.abc import Generator
 import hashlib
 from datetime import date, datetime, timedelta, timezone
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
@@ -1444,3 +1445,17 @@ def test_prepare_endpoint_attaches_campaign_to_execution(execution_context):
         )
         assert execution is not None
         assert execution.campaign_id == campaign_id
+
+
+def test_execution_routes_require_authentication(execution_context):
+    from fastapi import HTTPException
+
+    def reject_user():
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    app.dependency_overrides[require_user] = reject_user
+    client = execution_context["client"]
+
+    read_response = client.get("/api/application-executions")
+
+    assert read_response.status_code == 401
