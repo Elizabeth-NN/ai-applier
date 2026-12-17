@@ -143,3 +143,57 @@ def test_clerk_authentication_uses_restricted_session_configuration(monkeypatch)
         "http://localhost:3000",
     ]
     assert options.accepts_token == ["session_token"]
+
+
+
+def test_expired_clerk_session_token_is_rejected(monkeypatch):
+    import time
+
+    import jwt
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    real_options_type = auth.AuthenticateRequestOptions
+
+    private_key = rsa.generate_private_key(
+        public_exponent=65537,
+        key_size=2048,
+    )
+    private_pem = private_key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+    public_pem = private_key.public_key().public_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    ).decode("ascii")
+
+    expired_token = jwt.encode(
+        {
+            "sub": "user_expired",
+            "iat": int(time.time()) - 120,
+            "exp": int(time.time()) - 60,
+        },
+        private_pem,
+        algorithm="RS256",
+    )
+
+    def test_options(**kwargs):
+        kwargs["jwt_key"] = public_pem
+        kwargs["authorized_parties"] = None
+        kwargs["clock_skew_in_ms"] = 0
+        return real_options_type(**kwargs)
+
+    monkeypatch.setattr(auth, "AuthenticateRequestOptions", test_options)
+
+    request = make_request()
+    request.scope["headers"] = [
+        (b"authorization", f"Bearer {expired_token}".encode("ascii")),
+    ]
+
+    with pytest.raises(HTTPException) as exc:
+        auth.require_user(request)
+
+    assert exc.value.status_code == 401
+    assert exc.value.detail == "Not authenticated"
