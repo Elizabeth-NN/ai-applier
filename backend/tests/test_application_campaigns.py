@@ -2,6 +2,7 @@ from collections.abc import Generator
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, update
 from sqlalchemy.orm import sessionmaker
@@ -420,3 +421,20 @@ def test_application_campaigns_list_rejects_invalid_pagination(campaign_context)
 
     assert invalid_limit.status_code == 422
     assert negative_skip.status_code == 422
+
+
+def test_campaign_routes_require_authentication(campaign_context):
+    def reject_user():
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    app.dependency_overrides[require_user] = reject_user
+    client = campaign_context["client"]
+
+    read_response = client.get("/api/application-campaigns")
+    write_response = client.post(
+        "/api/application-campaigns",
+        json={"name": "Unauthenticated campaign"},
+    )
+
+    assert read_response.status_code == 401
+    assert write_response.status_code == 401
