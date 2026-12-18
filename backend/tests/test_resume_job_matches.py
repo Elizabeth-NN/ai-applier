@@ -152,10 +152,12 @@ def test_matching_and_screening_routes_require_authentication(match_context):
         client.get("/api/jobs/screen?resume_id=1"),
         client.post("/api/jobs/screen/start", json={"resume_id": 1}),
         client.post("/api/jobs/screen/runs/1/cancel"),
+        client.get("/api/jobs/screen/runs/1"),
+        client.get("/api/jobs/screen/runs/1/results"),
     ]
 
     assert [response.status_code for response in responses] == [
-        401, 401, 401, 401,
+        401, 401, 401, 401, 401, 401,
     ]
 
 
