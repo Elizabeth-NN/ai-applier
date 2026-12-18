@@ -65,14 +65,16 @@ def test_candidate_profile_routes_require_authentication(test_context):
     app.dependency_overrides[require_user] = reject_user
     client = test_context["client"]
 
-    read_response = client.get("/api/candidate-profile")
-    write_response = client.put(
-        "/api/candidate-profile",
-        json={"full_name": "Unauthenticated User"},
-    )
+    responses = [
+        client.get("/api/candidate-profile"),
+        client.put(
+            "/api/candidate-profile",
+            json={"full_name": "Unauthenticated User"},
+        ),
+        client.post("/api/candidate-profile/from-resume/1"),
+    ]
 
-    assert read_response.status_code == 401
-    assert write_response.status_code == 401
+    assert [response.status_code for response in responses] == [401] * 3
 
 
 def test_create_profile_with_defaults(test_context):
