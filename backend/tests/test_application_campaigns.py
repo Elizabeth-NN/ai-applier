@@ -430,11 +430,18 @@ def test_campaign_routes_require_authentication(campaign_context):
     app.dependency_overrides[require_user] = reject_user
     client = campaign_context["client"]
 
-    read_response = client.get("/api/application-campaigns")
-    write_response = client.post(
-        "/api/application-campaigns",
-        json={"name": "Unauthenticated campaign"},
-    )
+    responses = [
+        client.get("/api/application-campaigns"),
+        client.post(
+            "/api/application-campaigns",
+            json={"name": "Unauthenticated campaign"},
+        ),
+        client.get("/api/application-campaigns/1"),
+        client.patch(
+            "/api/application-campaigns/1",
+            json={"name": "Updated campaign"},
+        ),
+        client.get("/api/application-campaigns/1/progress"),
+    ]
 
-    assert read_response.status_code == 401
-    assert write_response.status_code == 401
+    assert [response.status_code for response in responses] == [401] * 5
