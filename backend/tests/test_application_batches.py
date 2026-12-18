@@ -885,11 +885,32 @@ def test_batch_routes_require_authentication(test_context):
     app.dependency_overrides[require_user] = reject_user
     client = test_context["client"]
 
-    read_response = client.get("/api/application-batches")
-    write_response = client.post(
-        "/api/application-batches",
-        json={"name": "Unauthenticated batch", "job_ids": [1]},
-    )
+    responses = [
+        client.get("/api/application-batches"),
+        client.post(
+            "/api/application-batches",
+            json={"name": "Unauthenticated batch", "job_ids": [1]},
+        ),
+        client.get("/api/application-batches/1"),
+        client.patch(
+            "/api/application-batches/1",
+            json={"name": "Updated batch"},
+        ),
+        client.post(
+            "/api/application-batches/1/items",
+            json={"job_ids": [1]},
+        ),
+        client.patch(
+            "/api/application-batches/1/items/1",
+            json={"selected": True},
+        ),
+        client.delete("/api/application-batches/1/items/1"),
+        client.post("/api/application-batches/1/approve"),
+        client.post(
+            "/api/application-batches/1/prepare",
+            json={"resume_id": 1},
+        ),
+        client.post("/api/application-batches/1/archive"),
+    ]
 
-    assert read_response.status_code == 401
-    assert write_response.status_code == 401
+    assert [response.status_code for response in responses] == [401] * 10
