@@ -26,7 +26,7 @@
 ## Phase 1 — Core data and security
 
 - [~] Audit ownership checks across user-owned resources; cross-user tests cover resumes, profiles, answers, applications and history, executions and handoffs, campaigns, batches and item mutations, cover-letter generation and drafts, and screening/automation workflows. Review of remaining authorization edge cases is still open.
-- [~] Verify unauthenticated, expired-token, and cross-user behavior; real Clerk SDK expired-token rejection and unauthenticated tests across protected application, profile, resume, answer, draft, execution, batch, campaign, and screening routes are covered. Remaining admin-route and broader authorization edge cases are still open.
+- [~] Verify unauthenticated, expired-token, and cross-user behavior; real Clerk SDK expired-token rejection and unauthenticated tests across protected application, profile, resume, answer, draft, execution, batch, campaign, screening, and all admin job routes are covered. Broader authorization edge cases are still open.
 - [x] Review duplicate-application and idempotency behavior; define and test consistent duplicate policies for the audited workflows.
 - [x] Add bounded pagination and predictable validation for audited list/search endpoints; cover pagination boundaries and deterministic ordering with regression tests.
 - [~] Audit database constraints, migrations, indexes, idempotency, and critical transaction workflows; broader application-wide transaction review remains open.
