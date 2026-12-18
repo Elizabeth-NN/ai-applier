@@ -101,14 +101,20 @@ def test_cover_letter_draft_routes_require_authentication(test_context):
     app.dependency_overrides[require_user] = reject_user
     client = test_context["client"]
 
-    read_response = client.get("/api/cover-letter-drafts")
-    write_response = client.post(
-        "/api/cover-letter-drafts",
-        json={"application_id": 1, "content": "Unauthenticated draft"},
-    )
+    responses = [
+        client.get("/api/cover-letter-drafts"),
+        client.post(
+            "/api/cover-letter-drafts",
+            json={"application_id": 1, "content": "Unauthenticated draft"},
+        ),
+        client.get("/api/cover-letter-drafts/1"),
+        client.patch(
+            "/api/cover-letter-drafts/1",
+            json={"content": "Updated draft"},
+        ),
+    ]
 
-    assert read_response.status_code == 401
-    assert write_response.status_code == 401
+    assert [response.status_code for response in responses] == [401] * 4
 
 
 def test_create_draft_for_owned_application(test_context):
