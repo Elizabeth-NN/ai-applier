@@ -83,11 +83,15 @@ def test_resume_routes_require_authentication(resume_context):
     app.dependency_overrides[require_user] = reject_user
     client = resume_context["client"]
 
-    read_response = client.get("/api/resumes")
-    write_response = upload(client, "resume.pdf", b"%PDF-1.7\\nexample")
+    responses = [
+        client.get("/api/resumes"),
+        upload(client, "resume.pdf", b"%PDF-1.7\\nexample"),
+        client.get("/api/resumes/1/parse"),
+        client.get("/api/resumes/1/download"),
+        client.delete("/api/resumes/1"),
+    ]
 
-    assert read_response.status_code == 401
-    assert write_response.status_code == 401
+    assert [response.status_code for response in responses] == [401] * 5
 
 
 def test_upload_and_list_pdf(resume_context):
