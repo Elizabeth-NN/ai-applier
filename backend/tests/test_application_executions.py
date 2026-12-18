@@ -1456,6 +1456,17 @@ def test_execution_routes_require_authentication(execution_context):
     app.dependency_overrides[require_user] = reject_user
     client = execution_context["client"]
 
-    read_response = client.get("/api/application-executions")
+    responses = [
+        client.get("/api/application-executions"),
+        client.get("/api/application-executions/1"),
+        client.delete("/api/application-executions/1"),
+        client.post(
+            "/api/application-executions/prepare",
+            headers={"Idempotency-Key": "unauthenticated-test"},
+            json={"application_id": 1, "resume_id": 1},
+        ),
+        client.post("/api/application-executions/1/review"),
+        client.post("/api/application-executions/1/approve"),
+    ]
 
-    assert read_response.status_code == 401
+    assert [response.status_code for response in responses] == [401] * 6
