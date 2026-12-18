@@ -1467,6 +1467,20 @@ def test_execution_routes_require_authentication(execution_context):
         ),
         client.post("/api/application-executions/1/review"),
         client.post("/api/application-executions/1/approve"),
+        client.post("/api/application-executions/1/extension-handoff"),
+        client.post("/api/application-executions/1/start"),
+        client.post(
+            "/api/application-executions/1/complete",
+            json={"submission_reference": "test-reference"},
+        ),
+        client.post(
+            "/api/application-executions/1/fail",
+            json={"failure_reason": "Test failure"},
+        ),
+        client.post(
+            "/api/application-executions/1/needs-attention",
+            json={"reason": "Test uncertainty"},
+        ),
     ]
 
-    assert [response.status_code for response in responses] == [401] * 6
+    assert [response.status_code for response in responses] == [401] * 11
