@@ -81,11 +81,23 @@ def test_candidate_answer_routes_require_authentication(test_context):
     app.dependency_overrides[require_user] = reject_user
     client = test_context["client"]
 
-    read_response = client.get("/api/candidate-answers")
-    write_response = create_answer(client)
+    responses = [
+        client.get("/api/candidate-answers"),
+        create_answer(client),
+        client.get("/api/candidate-answers/1"),
+        client.patch(
+            "/api/candidate-answers/1",
+            json={
+                "question_label": "Python experience",
+                "answer": "I build Python applications.",
+                "confirm_user_authored": True,
+            },
+        ),
+        client.post("/api/candidate-answers/1/approve"),
+        client.delete("/api/candidate-answers/1"),
+    ]
 
-    assert read_response.status_code == 401
-    assert write_response.status_code == 401
+    assert [response.status_code for response in responses] == [401] * 6
 
 
 def test_create_answer_requires_explicit_authorship_confirmation(test_context):
