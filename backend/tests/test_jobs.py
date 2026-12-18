@@ -2231,3 +2231,30 @@ def test_screening_run_and_results_are_hidden_from_other_users(
 
     assert status_response.status_code == 404
     assert results_response.status_code == 404
+
+
+def test_all_admin_job_routes_require_authentication(job_context):
+    def reject_admin():
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    app.dependency_overrides[require_admin] = reject_admin
+
+    responses = [
+        job_context.post("/api/jobs", json=valid_job()),
+        job_context.post("/api/jobs/ingest/jobicy"),
+        job_context.post("/api/jobs/ingest/himalayas"),
+        job_context.post("/api/jobs/sync/jobicy-status"),
+        job_context.post(
+            "/api/jobs/1/eligibility",
+            json={"eligibility_status": "unknown"},
+        ),
+        job_context.patch(
+            "/api/jobs/1/application-url",
+            json={"application_url": "https://example.com/apply"},
+        ),
+        job_context.post("/api/jobs/ingest/himalayas/start"),
+        job_context.post("/api/jobs/ingest/himalayas/resume"),
+        job_context.post("/api/jobs/ingest/himalayas/batch"),
+    ]
+
+    assert [response.status_code for response in responses] == [401] * 9
