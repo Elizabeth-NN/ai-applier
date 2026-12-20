@@ -14,6 +14,9 @@ from sqlalchemy.orm import sessionmaker
 import app.models  # noqa: F401 - register all model tables and foreign keys
 from app.db.session import Base
 from app.models.application_batch import ApplicationBatch
+from app.models.automation_run import AutomationRun
+from app.models.automation_task import AutomationTask
+from app.workers.automation_worker import _reconcile_run
 from app.models.job import Job
 from app.api.application_batches import archive_application_batch
 
