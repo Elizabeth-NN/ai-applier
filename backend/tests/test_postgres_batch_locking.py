@@ -266,4 +266,4 @@ def test_reconcile_waits_for_cancellation_and_preserves_cancelled_status(
     with session_factory() as db:
         final_run = db.get(AutomationRun, run_id)
         assert final_run.status == "cancelled"
-\n
+
