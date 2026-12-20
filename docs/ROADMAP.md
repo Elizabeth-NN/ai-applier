@@ -29,7 +29,7 @@
 - [~] Verify unauthenticated, expired-token, and cross-user behavior; real Clerk SDK expired-token rejection and unauthenticated tests across protected application, profile, resume, answer, draft, execution, batch, campaign, screening, and all admin job routes are covered. Broader authorization edge cases are still open.
 - [x] Review duplicate-application and idempotency behavior; define and test consistent duplicate policies for the audited workflows.
 - [x] Add bounded pagination and predictable validation for audited list/search endpoints; cover pagination boundaries and deterministic ordering with regression tests.
-- [~] Audit database constraints, migrations, indexes, idempotency, and critical transaction workflows; broader application-wide transaction review remains open.
+- [~] Audit database constraints, migrations, indexes, idempotency, and critical transaction workflows; automation queue locking and cancellation/reconciliation concurrency are covered by passing PostgreSQL integration tests. Broader application-wide transaction review remains open.
 - [x] Add backend tests for authentication, ownership, and core application workflows.
 - [x] Audit all dashboard statistics against clearly defined source data.
 
