@@ -7,16 +7,21 @@ import uuid
 from datetime import datetime, timezone
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
 import app.models  # noqa: F401 - register all model tables and foreign keys
 from app.db.session import Base
+from app.models.application import Application
+from app.models.application_execution import ApplicationExecution
+from app.models.application_status_history import ApplicationStatusHistory
 from app.models.application_batch import ApplicationBatch
 from app.models.automation_run import AutomationRun
 from app.models.automation_task import AutomationTask
 from app.workers.automation_worker import _reconcile_run
+from app.services.application_preparation import complete_application_submission
 from app.models.job import Job
 from app.api.application_batches import archive_application_batch
 
@@ -269,4 +274,112 @@ def test_reconcile_waits_for_cancellation_and_preserves_cancelled_status(
     with session_factory() as db:
         final_run = db.get(AutomationRun, run_id)
         assert final_run.status == "cancelled"
+
+def test_concurrent_submission_completion_is_atomic(postgres_schema):
+    session_factory = postgres_schema
+    user_id = "postgres_execution_race_user"
+
+    with session_factory() as db:
+        job = Job(
+            title="Concurrent completion test",
+            company="Integration Test",
+            location="Remote",
+            source_url="https://example.com/concurrent-completion",
+        )
+        db.add(job)
+        db.flush()
+
+        application = Application(
+            job_id=job.id,
+            user_id=user_id,
+            status="saved",
+        )
+        db.add(application)
+        db.flush()
+
+        execution = ApplicationExecution(
+            user_id=user_id,
+            application_id=application.id,
+            resume_filename_snapshot="resume.pdf",
+            resume_sha256="a" * 64,
+            job_snapshot={"title": "Concurrent completion test"},
+            application_payload={},
+            target_url="https://example.com/apply",
+            idempotency_key="postgres-concurrent-completion",
+            status="submitting",
+            submission_attempt_id=str(uuid.uuid4()),
+            submission_started_at=datetime.now(timezone.utc),
+        )
+        db.add(execution)
+        db.commit()
+        execution_id = execution.id
+        application_id = application.id
+
+    start_barrier = threading.Barrier(2)
+    outcomes = []
+
+    def complete_in_separate_transaction(reference):
+        try:
+            with session_factory() as db:
+                start_barrier.wait(timeout=5)
+                result = complete_application_submission(
+                    db,
+                    user_id=user_id,
+                    execution_id=execution_id,
+                    submission_reference=reference,
+                )
+                outcomes.append(("success", result.status))
+        except BaseException as exc:
+            outcomes.append(("error", exc))
+
+    workers = [
+        threading.Thread(
+            target=complete_in_separate_transaction,
+            args=(f"reference-{index}",),
+            daemon=True,
+        )
+        for index in range(2)
+    ]
+
+    for worker in workers:
+        worker.start()
+
+    for worker in workers:
+        worker.join(timeout=10)
+
+    assert all(not worker.is_alive() for worker in workers), (
+        "A concurrent completion worker did not finish."
+    )
+    assert len(outcomes) == 2
+
+    successes = [outcome for outcome in outcomes if outcome[0] == "success"]
+    errors = [outcome[1] for outcome in outcomes if outcome[0] == "error"]
+
+    assert len(successes) == 1
+    assert successes[0][1] == "submitted"
+    assert len(errors) == 1
+    assert isinstance(errors[0], HTTPException)
+    assert errors[0].status_code == 409
+
+    with session_factory() as db:
+        final_execution = db.get(ApplicationExecution, execution_id)
+        final_application = db.get(Application, application_id)
+        history = db.scalars(
+            select(ApplicationStatusHistory).where(
+                ApplicationStatusHistory.application_id == application_id,
+                ApplicationStatusHistory.user_id == user_id,
+            )
+        ).all()
+
+        assert final_execution.status == "submitted"
+        assert final_execution.submitted_at is not None
+        assert final_execution.submission_reference in {
+            "reference-0",
+            "reference-1",
+        }
+        assert final_application.status == "applied"
+        assert final_application.applied_at is not None
+        assert len(history) == 1
+        assert history[0].from_status == "saved"
+        assert history[0].to_status == "applied"
 
