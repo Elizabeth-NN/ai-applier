@@ -24,6 +24,7 @@ from app.workers.automation_worker import _reconcile_run
 from app.services.application_preparation import (
     complete_application_submission,
     fail_application_submission,
+    start_application_submission,
 )
 from app.models.job import Job
 from app.api.application_batches import archive_application_batch
@@ -512,3 +513,91 @@ def test_concurrent_submission_completion_and_failure_allow_one_outcome(
             assert final_application.status == "saved"
             assert final_application.applied_at is None
             assert history == []
+
+
+def test_concurrent_submission_start_allows_one_attempt(postgres_schema):
+    session_factory = postgres_schema
+    user_id = "postgres_execution_start_race_user"
+
+    with session_factory() as db:
+        job = Job(
+            title="Concurrent start test",
+            company="Integration Test",
+            location="Remote",
+            source_url="https://example.com/concurrent-start",
+        )
+        db.add(job)
+        db.flush()
+
+        application = Application(
+            job_id=job.id,
+            user_id=user_id,
+            status="saved",
+        )
+        db.add(application)
+        db.flush()
+
+        execution = ApplicationExecution(
+            user_id=user_id,
+            application_id=application.id,
+            resume_filename_snapshot="resume.pdf",
+            resume_sha256="c" * 64,
+            job_snapshot={"title": "Concurrent start test"},
+            application_payload={},
+            target_url="https://example.com/apply",
+            idempotency_key="postgres-concurrent-start",
+            status="approved",
+        )
+        db.add(execution)
+        db.commit()
+        execution_id = execution.id
+
+    start_barrier = threading.Barrier(2)
+    outcomes = []
+
+    def start_in_separate_transaction():
+        try:
+            with session_factory() as db:
+                start_barrier.wait(timeout=5)
+                result = start_application_submission(
+                    db,
+                    user_id=user_id,
+                    execution_id=execution_id,
+                )
+                outcomes.append(
+                    ("success", result.status, result.submission_attempt_id)
+                )
+        except BaseException as exc:
+            outcomes.append(("error", exc))
+
+    workers = [
+        threading.Thread(target=start_in_separate_transaction, daemon=True)
+        for _ in range(2)
+    ]
+
+    for worker in workers:
+        worker.start()
+
+    for worker in workers:
+        worker.join(timeout=10)
+
+    assert all(not worker.is_alive() for worker in workers), (
+        "A concurrent submission start worker did not finish."
+    )
+    assert len(outcomes) == 2
+
+    successes = [outcome for outcome in outcomes if outcome[0] == "success"]
+    errors = [outcome[1] for outcome in outcomes if outcome[0] == "error"]
+
+    assert len(successes) == 1
+    assert successes[0][1] == "submitting"
+    assert successes[0][2] is not None
+    assert len(errors) == 1
+    assert isinstance(errors[0], HTTPException)
+    assert errors[0].status_code == 409
+
+    with session_factory() as db:
+        final_execution = db.get(ApplicationExecution, execution_id)
+        assert final_execution.status == "submitting"
+        assert final_execution.submission_attempt_id == successes[0][2]
+        assert final_execution.submission_started_at is not None
