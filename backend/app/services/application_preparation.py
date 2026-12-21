@@ -223,11 +223,13 @@ def prepare_application_execution(
     target_url = application_url or _validate_target_url(source_url)
 
     resume = db.scalar(
-        select(Resume).where(
+        select(Resume)
+        .where(
             Resume.id == resume_id,
             Resume.user_id == user_id,
             Resume.deletion_pending.is_(False),
         )
+        .with_for_update()
     )
     if resume is None:
         raise HTTPException(status_code=404, detail="Resume not found.")
