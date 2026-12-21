@@ -31,6 +31,8 @@ from app.services.application_preparation import (
 from app.models.job import Job
 from app.models.resume import Resume
 from app.api.application_batches import archive_application_batch
+from app.api.applications import update_application
+from app.schemas.application import ApplicationStatusUpdate
 
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
@@ -390,6 +392,150 @@ def test_concurrent_submission_completion_is_atomic(postgres_schema):
         assert history[0].from_status == "saved"
         assert history[0].to_status == "applied"
 
+
+
+
+def test_manual_status_update_wins_race_with_submission_completion(postgres_schema):
+    session_factory = postgres_schema
+    user_id = "postgres_application_status_race_user"
+
+    with session_factory() as db:
+        job = Job(
+            title="Manual status race test",
+            company="Integration Test",
+            location="Remote",
+            source_url="https://example.com/manual-status-race",
+        )
+        db.add(job)
+        db.flush()
+
+        application = Application(
+            job_id=job.id,
+            user_id=user_id,
+            status="saved",
+        )
+        db.add(application)
+        db.flush()
+
+        execution = ApplicationExecution(
+            user_id=user_id,
+            application_id=application.id,
+            resume_filename_snapshot="resume.pdf",
+            resume_sha256="c" * 64,
+            job_snapshot={"title": "Manual status race test"},
+            application_payload={},
+            target_url="https://example.com/apply",
+            idempotency_key="postgres-manual-status-race",
+            status="submitting",
+            submission_attempt_id=str(uuid.uuid4()),
+            submission_started_at=datetime.now(timezone.utc),
+        )
+        db.add(execution)
+        db.commit()
+        application_id = application.id
+        execution_id = execution.id
+
+    lock_holder = session_factory()
+    lock_holder.execute(
+        select(Application)
+        .where(Application.id == application_id)
+        .with_for_update()
+    ).scalar_one()
+
+    started = threading.Event()
+    finished = threading.Event()
+    outcome = {}
+
+    def complete_in_separate_transaction():
+        with session_factory() as db:
+            db.execute(
+                text(
+                    "SELECT set_config("
+                    "'application_name', "
+                    "'application_status_completion_race_worker', false)"
+                )
+            )
+            started.set()
+            try:
+                outcome["execution"] = complete_application_submission(
+                    db,
+                    user_id=user_id,
+                    execution_id=execution_id,
+                    submission_reference="manual-status-race-reference",
+                )
+            except BaseException as exc:
+                outcome["error"] = exc
+            finally:
+                finished.set()
+
+    worker = threading.Thread(
+        target=complete_in_separate_transaction,
+        daemon=True,
+    )
+    worker.start()
+
+    try:
+        assert started.wait(timeout=2), "Completion worker did not start."
+
+        blocked_on_lock = False
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with session_factory() as observer:
+                blocked_on_lock = observer.execute(
+                    text(
+                        """
+                        SELECT EXISTS (
+                            SELECT 1
+                            FROM pg_stat_activity
+                            WHERE application_name =
+                                'application_status_completion_race_worker'
+                              AND wait_event_type = 'Lock'
+                        )
+                        """
+                    )
+                ).scalar_one()
+            if blocked_on_lock or finished.is_set():
+                break
+            time.sleep(0.05)
+
+        assert blocked_on_lock, (
+            "Completion was not observed waiting for the application row lock."
+        )
+
+        update_application(
+            application_id,
+            ApplicationStatusUpdate(status="interview"),
+            user_id,
+            lock_holder,
+        )
+    finally:
+        if lock_holder.in_transaction():
+            lock_holder.rollback()
+        lock_holder.close()
+
+    assert finished.wait(timeout=5), "Completion remained blocked."
+    worker.join(timeout=1)
+
+    if "error" in outcome:
+        raise outcome["error"]
+
+    with session_factory() as db:
+        final_execution = db.get(ApplicationExecution, execution_id)
+        final_application = db.get(Application, application_id)
+        history = db.scalars(
+            select(ApplicationStatusHistory).where(
+                ApplicationStatusHistory.application_id == application_id,
+                ApplicationStatusHistory.user_id == user_id,
+            )
+        ).all()
+
+        assert final_execution.status == "submitted"
+        assert final_execution.submitted_at is not None
+        assert final_application.status == "interview"
+        assert final_application.applied_at is None
+        assert len(history) == 1
+        assert history[0].from_status == "saved"
+        assert history[0].to_status == "interview"
 
 
 def test_concurrent_submission_completion_and_failure_allow_one_outcome(
