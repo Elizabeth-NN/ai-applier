@@ -271,6 +271,7 @@ def prepare_application_execution(
                 CoverLetterDraft.user_id == user_id,
                 CoverLetterDraft.application_id == application_id,
             )
+            .with_for_update()
         )
         if cover_letter is None:
             raise HTTPException(
