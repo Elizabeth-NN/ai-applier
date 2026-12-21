@@ -16,6 +16,7 @@ import app.models  # noqa: F401 - register all model tables and foreign keys
 from app.db.session import Base
 from app.models.application import Application
 from app.models.application_execution import ApplicationExecution
+from app.models.cover_letter_draft import CoverLetterDraft
 from app.models.application_status_history import ApplicationStatusHistory
 from app.models.application_batch import ApplicationBatch
 from app.models.automation_run import AutomationRun
@@ -745,3 +746,151 @@ def test_preparation_waits_for_resume_deletion_and_rejects_pending_resume(
         ).all()
         assert executions == []
 
+def test_preparation_waits_for_cover_letter_edit_and_snapshots_updated_content(
+    postgres_schema, tmp_path, monkeypatch
+):
+    session_factory = postgres_schema
+    user_id = "postgres_cover_letter_preparation_race_user"
+    resume_bytes = b"PostgreSQL cover letter preparation lock test."
+    resume_file = tmp_path / "resume.pdf"
+    resume_file.write_bytes(resume_bytes)
+
+    import app.services.application_preparation as preparation
+
+    monkeypatch.setattr(preparation, "_resume_storage_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        preparation,
+        "extract_resume_text",
+        lambda content, filename: "Valid extracted resume text.",
+    )
+
+    with session_factory() as db:
+        job = Job(
+            title="Cover letter preparation race test",
+            company="Integration Test",
+            location="Remote",
+            source_url="https://example.com/cover-letter-preparation-race",
+        )
+        db.add(job)
+        db.flush()
+
+        application = Application(
+            job_id=job.id,
+            user_id=user_id,
+            status="saved",
+        )
+        db.add(application)
+        db.flush()
+
+        resume = Resume(
+            user_id=user_id,
+            original_filename="resume.pdf",
+            storage_key="resume.pdf",
+            content_type="application/pdf",
+            size_bytes=len(resume_bytes),
+            deletion_pending=False,
+        )
+        draft = CoverLetterDraft(
+            application_id=application.id,
+            user_id=user_id,
+            title="Original draft",
+            content="Original cover letter content.",
+        )
+        db.add_all([resume, draft])
+        db.commit()
+        application_id = application.id
+        resume_id = resume.id
+        draft_id = draft.id
+
+    lock_holder = session_factory()
+    draft_to_edit = lock_holder.execute(
+        select(CoverLetterDraft)
+        .where(CoverLetterDraft.id == draft_id)
+        .with_for_update()
+    ).scalar_one()
+
+    started = threading.Event()
+    finished = threading.Event()
+    outcome = {}
+
+    def prepare_in_second_transaction():
+        with session_factory() as db:
+            db.execute(
+                text(
+                    "SELECT set_config("
+                    "'application_name', "
+                    "'cover_letter_preparation_lock_worker', false)"
+                )
+            )
+            started.set()
+            try:
+                outcome["execution"] = prepare_application_execution(
+                    db,
+                    user_id=user_id,
+                    application_id=application_id,
+                    resume_id=resume_id,
+                    cover_letter_draft_id=draft_id,
+                    idempotency_key="postgres-cover-letter-preparation-race",
+                )
+            except BaseException as exc:
+                outcome["error"] = exc
+            finally:
+                finished.set()
+
+    worker = threading.Thread(
+        target=prepare_in_second_transaction,
+        daemon=True,
+    )
+    worker.start()
+
+    try:
+        assert started.wait(timeout=2), "Preparation worker did not start."
+
+        blocked_on_lock = False
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with session_factory() as observer:
+                blocked_on_lock = observer.execute(
+                    text(
+                        """
+                        SELECT EXISTS (
+                            SELECT 1
+                            FROM pg_stat_activity
+                            WHERE application_name =
+                                'cover_letter_preparation_lock_worker'
+                              AND wait_event_type = 'Lock'
+                        )
+                        """
+                    )
+                ).scalar_one()
+            if blocked_on_lock or finished.is_set():
+                break
+            time.sleep(0.05)
+
+        assert blocked_on_lock, (
+            "Preparation was not observed waiting for the cover-letter row lock."
+        )
+
+        draft_to_edit.content = "Updated cover letter content."
+        lock_holder.commit()
+    finally:
+        if lock_holder.in_transaction():
+            lock_holder.rollback()
+        lock_holder.close()
+
+    assert finished.wait(timeout=5), "Preparation remained blocked."
+    worker.join(timeout=1)
+
+    if "error" in outcome:
+        raise outcome["error"]
+
+    assert outcome["execution"].cover_letter_snapshot == (
+        "Updated cover letter content."
+    )
+
+    with session_factory() as db:
+        saved_execution = db.get(ApplicationExecution, outcome["execution"].id)
+        assert saved_execution.cover_letter_snapshot == (
+            "Updated cover letter content."
+        )
+\n
