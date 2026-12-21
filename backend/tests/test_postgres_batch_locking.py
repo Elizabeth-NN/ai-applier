@@ -893,4 +893,4 @@ def test_preparation_waits_for_cover_letter_edit_and_snapshots_updated_content(
         assert saved_execution.cover_letter_snapshot == (
             "Updated cover letter content."
         )
-\n
+
