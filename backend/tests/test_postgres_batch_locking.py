@@ -25,8 +25,10 @@ from app.services.application_preparation import (
     complete_application_submission,
     fail_application_submission,
     start_application_submission,
+    prepare_application_execution,
 )
 from app.models.job import Job
+from app.models.resume import Resume
 from app.api.application_batches import archive_application_batch
 
 
@@ -601,3 +603,145 @@ def test_concurrent_submission_start_allows_one_attempt(postgres_schema):
         assert final_execution.status == "submitting"
         assert final_execution.submission_attempt_id == successes[0][2]
         assert final_execution.submission_started_at is not None
+
+def test_preparation_waits_for_resume_deletion_and_rejects_pending_resume(
+    postgres_schema, tmp_path, monkeypatch
+):
+    session_factory = postgres_schema
+    user_id = "postgres_resume_preparation_race_user"
+    resume_bytes = b"PostgreSQL resume preparation lock test."
+    resume_file = tmp_path / "resume.pdf"
+    resume_file.write_bytes(resume_bytes)
+
+    import app.services.application_preparation as preparation
+
+    monkeypatch.setattr(
+        preparation, "_resume_storage_dir", lambda: tmp_path
+    )
+    monkeypatch.setattr(
+        preparation,
+        "extract_resume_text",
+        lambda content, filename: "Valid extracted resume text.",
+    )
+
+    with session_factory() as db:
+        job = Job(
+            title="Resume preparation race test",
+            company="Integration Test",
+            location="Remote",
+            source_url="https://example.com/resume-preparation-race",
+        )
+        db.add(job)
+        db.flush()
+
+        application = Application(
+            job_id=job.id,
+            user_id=user_id,
+            status="saved",
+        )
+        db.add(application)
+
+        resume = Resume(
+            user_id=user_id,
+            original_filename="resume.pdf",
+            storage_key="resume.pdf",
+            content_type="application/pdf",
+            size_bytes=len(resume_bytes),
+            deletion_pending=False,
+        )
+        db.add(resume)
+        db.commit()
+        application_id = application.id
+        resume_id = resume.id
+
+    lock_holder = session_factory()
+    resume_to_delete = lock_holder.execute(
+        select(Resume)
+        .where(Resume.id == resume_id)
+        .with_for_update()
+    ).scalar_one()
+
+    started = threading.Event()
+    finished = threading.Event()
+    outcome = {}
+
+    def prepare_in_second_transaction():
+        with session_factory() as db:
+            db.execute(
+                text(
+                    "SELECT set_config("
+                    "'application_name', 'resume_preparation_lock_worker', false)"
+                )
+            )
+            started.set()
+            try:
+                outcome["execution"] = prepare_application_execution(
+                    db,
+                    user_id=user_id,
+                    application_id=application_id,
+                    resume_id=resume_id,
+                    idempotency_key="postgres-resume-preparation-race",
+                )
+            except BaseException as exc:
+                outcome["error"] = exc
+            finally:
+                finished.set()
+
+    worker = threading.Thread(
+        target=prepare_in_second_transaction,
+        daemon=True,
+    )
+    worker.start()
+
+    try:
+        assert started.wait(timeout=2), "Preparation worker did not start."
+
+        blocked_on_lock = False
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with session_factory() as observer:
+                blocked_on_lock = observer.execute(
+                    text(
+                        """
+                        SELECT EXISTS (
+                            SELECT 1
+                            FROM pg_stat_activity
+                            WHERE application_name =
+                                'resume_preparation_lock_worker'
+                              AND wait_event_type = 'Lock'
+                        )
+                        """
+                    )
+                ).scalar_one()
+            if blocked_on_lock or finished.is_set():
+                break
+            time.sleep(0.05)
+
+        assert blocked_on_lock, (
+            "Preparation was not observed waiting for the resume row lock."
+        )
+
+        resume_to_delete.deletion_pending = True
+        lock_holder.commit()
+    finally:
+        if lock_holder.in_transaction():
+            lock_holder.rollback()
+        lock_holder.close()
+
+    assert finished.wait(timeout=5), "Preparation remained blocked."
+    worker.join(timeout=1)
+
+    assert "execution" not in outcome
+    assert isinstance(outcome.get("error"), HTTPException)
+    assert outcome["error"].status_code == 404
+
+    with session_factory() as db:
+        executions = db.scalars(
+            select(ApplicationExecution).where(
+                ApplicationExecution.user_id == user_id,
+                ApplicationExecution.idempotency_key
+                == "postgres-resume-preparation-race",
+            )
+        ).all()
+        assert executions == []
+
