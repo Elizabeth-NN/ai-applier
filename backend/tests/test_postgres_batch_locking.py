@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import create_engine, select, text
+from sqlalchemy import create_engine, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
@@ -31,6 +31,7 @@ from app.services.application_preparation import (
 from app.models.job import Job
 from app.models.resume import Resume
 from app.api.application_batches import archive_application_batch
+from app.api.application_executions import delete_application_execution
 from app.api.applications import update_application
 from app.schemas.application import ApplicationStatusUpdate
 
@@ -662,6 +663,112 @@ def test_concurrent_submission_completion_and_failure_allow_one_outcome(
             assert final_application.status == "saved"
             assert final_application.applied_at is None
             assert history == []
+
+
+
+def test_delete_waits_for_submission_transition_and_preserves_execution(
+    postgres_schema,
+):
+    session_factory = postgres_schema
+    user_id = "postgres_execution_delete_race_user"
+
+    with session_factory() as db:
+        job = Job(
+            title="Concurrent delete test",
+            company="Integration Test",
+            location="Remote",
+            source_url="https://example.com/concurrent-delete",
+        )
+        db.add(job)
+        db.flush()
+        application = Application(
+            job_id=job.id, user_id=user_id, status="saved"
+        )
+        db.add(application)
+        db.flush()
+        execution = ApplicationExecution(
+            user_id=user_id,
+            application_id=application.id,
+            resume_filename_snapshot="resume.pdf",
+            resume_sha256="d" * 64,
+            job_snapshot={"title": "Concurrent delete test"},
+            application_payload={},
+            target_url="https://example.com/apply",
+            idempotency_key="postgres-concurrent-delete",
+            status="approved",
+        )
+        db.add(execution)
+        db.commit()
+        execution_id = execution.id
+
+    transition_holder = session_factory()
+    transition_holder.execute(
+        update(ApplicationExecution)
+        .where(ApplicationExecution.id == execution_id)
+        .values(status="submitting")
+    )
+
+    started = threading.Event()
+    finished = threading.Event()
+    outcome = {}
+
+    def delete_in_second_transaction():
+        with session_factory() as db:
+            db.execute(
+                text(
+                    "SELECT set_config("
+                    "'application_name', 'execution_delete_race_worker', false)"
+                )
+            )
+            started.set()
+            try:
+                delete_application_execution(execution_id, user_id, db)
+                outcome["result"] = "deleted"
+            except BaseException as exc:
+                outcome["error"] = exc
+            finally:
+                finished.set()
+
+    worker = threading.Thread(target=delete_in_second_transaction, daemon=True)
+    worker.start()
+
+    try:
+        assert started.wait(timeout=2), "Delete worker did not start."
+        blocked_on_lock = False
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with session_factory() as observer:
+                blocked_on_lock = observer.execute(
+                    text("""
+                        SELECT EXISTS (
+                            SELECT 1 FROM pg_stat_activity
+                            WHERE application_name = 'execution_delete_race_worker'
+                              AND wait_event_type = 'Lock'
+                        )
+                    """)
+                ).scalar_one()
+            if blocked_on_lock or finished.is_set():
+                break
+            time.sleep(0.05)
+
+        assert blocked_on_lock, (
+            "Execution deletion was not observed waiting for the state transition lock."
+        )
+    finally:
+        transition_holder.commit()
+        transition_holder.close()
+
+    assert finished.wait(timeout=5), "Execution deletion remained blocked."
+    worker.join(timeout=1)
+
+    assert "error" in outcome, "Deletion unexpectedly succeeded."
+    assert isinstance(outcome["error"], HTTPException)
+    assert outcome["error"].status_code == 409
+
+    with session_factory() as db:
+        final_execution = db.get(ApplicationExecution, execution_id)
+        assert final_execution is not None
+        assert final_execution.status == "submitting"
 
 
 def test_concurrent_submission_start_allows_one_attempt(postgres_schema):
