@@ -1488,3 +1488,114 @@ def test_approval_waits_for_execution_deletion_and_returns_conflict(postgres_sch
     assert "error" in outcome, "Approval unexpectedly succeeded."
     assert isinstance(outcome["error"], HTTPException)
     assert outcome["error"].status_code == 409
+
+def test_handoff_issuance_waits_for_execution_deletion_and_returns_conflict(
+    postgres_schema,
+):
+    session_factory = postgres_schema
+    user_id = "postgres_handoff_issuance_delete_race_user"
+    target_url = "https://boards.greenhouse.io/example/jobs/456"
+
+    with session_factory() as db:
+        job = Job(
+            title="Concurrent handoff issuance-delete test",
+            company="Integration Test",
+            location="Remote",
+            source_url=target_url,
+        )
+        db.add(job)
+        db.flush()
+        application = Application(
+            job_id=job.id, user_id=user_id, status="saved"
+        )
+        db.add(application)
+        db.flush()
+        execution = ApplicationExecution(
+            user_id=user_id,
+            application_id=application.id,
+            resume_filename_snapshot="resume.pdf",
+            resume_sha256="a" * 64,
+            job_snapshot={"title": "Concurrent handoff issuance-delete test"},
+            application_payload={},
+            target_url=target_url,
+            ats_platform="greenhouse",
+            idempotency_key="postgres-handoff-issuance-delete-race",
+            status="approved",
+        )
+        db.add(execution)
+        db.commit()
+        execution_id = execution.id
+
+    delete_holder = session_factory()
+    execution_to_delete = delete_holder.scalar(
+        select(ApplicationExecution)
+        .where(ApplicationExecution.id == execution_id)
+        .with_for_update()
+    )
+    delete_holder.delete(execution_to_delete)
+    delete_holder.flush()
+
+    started = threading.Event()
+    finished = threading.Event()
+    outcome = {}
+
+    def issue_in_second_transaction():
+        with session_factory() as db:
+            db.execute(
+                text(
+                    "SELECT set_config("
+                    "'application_name', 'handoff_issuance_delete_worker', false)"
+                )
+            )
+            started.set()
+            try:
+                create_extension_handoff(
+                    db, user_id=user_id, execution_id=execution_id
+                )
+                outcome["result"] = "issued"
+            except BaseException as exc:
+                outcome["error"] = exc
+            finally:
+                finished.set()
+
+    worker = threading.Thread(
+        target=issue_in_second_transaction, daemon=True
+    )
+    worker.start()
+
+    try:
+        assert started.wait(timeout=2), "Handoff issuance worker did not start."
+        blocked_on_lock = False
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with session_factory() as observer:
+                blocked_on_lock = observer.execute(
+                    text("""
+                        SELECT EXISTS (
+                            SELECT 1 FROM pg_stat_activity
+                            WHERE application_name = 'handoff_issuance_delete_worker'
+                              AND wait_event_type = 'Lock'
+                        )
+                    """)
+                ).scalar_one()
+            if blocked_on_lock or finished.is_set():
+                break
+            time.sleep(0.05)
+
+        assert blocked_on_lock, (
+            "Handoff issuance was not observed waiting for the deletion lock."
+        )
+    finally:
+        delete_holder.commit()
+        delete_holder.close()
+
+    assert finished.wait(timeout=5), "Handoff issuance remained blocked."
+    worker.join(timeout=1)
+
+    assert "error" in outcome, "Handoff issuance unexpectedly succeeded."
+    assert isinstance(outcome["error"], HTTPException)
+    assert outcome["error"].status_code == 409
+
+    with session_factory() as db:
+        assert db.get(ApplicationExecution, execution_id) is None
+
