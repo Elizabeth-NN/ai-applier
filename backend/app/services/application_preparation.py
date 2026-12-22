@@ -501,10 +501,12 @@ def review_application_execution(
 ) -> ApplicationExecution:
     """Record that the owner has reviewed the prepared application."""
     execution = db.scalar(
-        select(ApplicationExecution).where(
+        select(ApplicationExecution)
+        .where(
             ApplicationExecution.id == execution_id,
             ApplicationExecution.user_id == user_id,
         )
+        .with_for_update()
     )
 
     if execution is None:
