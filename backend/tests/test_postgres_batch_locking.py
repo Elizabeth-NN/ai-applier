@@ -24,7 +24,9 @@ from app.models.automation_task import AutomationTask
 from app.workers.automation_worker import _reconcile_run
 from app.services.application_preparation import (
     complete_application_submission,
+    create_extension_handoff,
     fail_application_submission,
+    redeem_extension_handoff,
     start_application_submission,
     prepare_application_execution,
 )
@@ -769,6 +771,135 @@ def test_delete_waits_for_submission_transition_and_preserves_execution(
         final_execution = db.get(ApplicationExecution, execution_id)
         assert final_execution is not None
         assert final_execution.status == "submitting"
+
+
+
+def test_handoff_redemption_waits_for_submission_start_and_rejects_token(
+    postgres_schema,
+):
+    session_factory = postgres_schema
+    user_id = "postgres_handoff_start_race_user"
+    target_url = "https://boards.greenhouse.io/example/jobs/123"
+
+    with session_factory() as db:
+        job = Job(
+            title="Handoff redemption race test",
+            company="Integration Test",
+            location="Remote",
+            source_url=target_url,
+        )
+        db.add(job)
+        db.flush()
+
+        application = Application(
+            job_id=job.id,
+            user_id=user_id,
+            status="saved",
+        )
+        db.add(application)
+        db.flush()
+
+        execution = ApplicationExecution(
+            user_id=user_id,
+            application_id=application.id,
+            resume_filename_snapshot="resume.pdf",
+            resume_sha256="e" * 64,
+            job_snapshot={"title": "Handoff redemption race test"},
+            application_payload={},
+            target_url=target_url,
+            ats_platform="greenhouse",
+            idempotency_key="postgres-handoff-start-race",
+            status="approved",
+        )
+        db.add(execution)
+        db.commit()
+        execution_id = execution.id
+
+        handoff = create_extension_handoff(
+            db,
+            user_id=user_id,
+            execution_id=execution_id,
+        )
+        token = handoff["token"]
+
+    transition_holder = session_factory()
+    transition_holder.execute(
+        update(ApplicationExecution)
+        .where(ApplicationExecution.id == execution_id)
+        .values(status="submitting")
+    )
+
+    started = threading.Event()
+    finished = threading.Event()
+    outcome = {}
+
+    def redeem_in_second_transaction():
+        with session_factory() as db:
+            db.execute(
+                text(
+                    "SELECT set_config("
+                    "'application_name', 'handoff_redeem_race_worker', false)"
+                )
+            )
+            started.set()
+            try:
+                redeem_extension_handoff(
+                    db,
+                    token=token,
+                    active_url=target_url,
+                )
+                outcome["result"] = "redeemed"
+            except BaseException as exc:
+                outcome["error"] = exc
+            finally:
+                finished.set()
+
+    worker = threading.Thread(
+        target=redeem_in_second_transaction,
+        daemon=True,
+    )
+    worker.start()
+
+    try:
+        assert started.wait(timeout=2), "Handoff redemption worker did not start."
+
+        blocked_on_lock = False
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with session_factory() as observer:
+                blocked_on_lock = observer.execute(
+                    text("""
+                        SELECT EXISTS (
+                            SELECT 1
+                            FROM pg_stat_activity
+                            WHERE application_name = 'handoff_redeem_race_worker'
+                              AND wait_event_type = 'Lock'
+                        )
+                    """)
+                ).scalar_one()
+            if blocked_on_lock or finished.is_set():
+                break
+            time.sleep(0.05)
+
+        assert blocked_on_lock, (
+            "Handoff redemption was not observed waiting for the submission-state lock."
+        )
+    finally:
+        transition_holder.commit()
+        transition_holder.close()
+
+    assert finished.wait(timeout=5), "Handoff redemption remained blocked."
+    worker.join(timeout=1)
+
+    assert "error" in outcome, "Handoff redemption unexpectedly succeeded."
+    assert isinstance(outcome["error"], HTTPException)
+    assert outcome["error"].status_code == 401
+
+    with session_factory() as db:
+        final_execution = db.get(ApplicationExecution, execution_id)
+        assert final_execution is not None
+        assert final_execution.status == "submitting"
+        assert final_execution.extension_handoff_redeemed_at is None
 
 
 def test_concurrent_submission_start_allows_one_attempt(postgres_schema):
