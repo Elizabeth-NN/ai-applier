@@ -23,6 +23,7 @@ from app.models.automation_run import AutomationRun
 from app.models.automation_task import AutomationTask
 from app.workers.automation_worker import _reconcile_run
 from app.services.application_preparation import (
+    approve_application_execution,
     complete_application_submission,
     create_extension_handoff,
     fail_application_submission,
@@ -1382,3 +1383,108 @@ def test_review_waits_for_execution_deletion_and_returns_not_found(postgres_sche
     assert isinstance(outcome["error"], HTTPException)
     assert outcome["error"].status_code == 404
 
+
+
+def test_approval_waits_for_execution_deletion_and_returns_conflict(postgres_schema):
+    session_factory = postgres_schema
+    user_id = "postgres_execution_approval_delete_race_user"
+
+    with session_factory() as db:
+        job = Job(
+            title="Concurrent approval-delete test",
+            company="Integration Test",
+            location="Remote",
+            source_url="https://example.com/concurrent-approval-delete",
+        )
+        db.add(job)
+        db.flush()
+        application = Application(
+            job_id=job.id, user_id=user_id, status="saved"
+        )
+        db.add(application)
+        db.flush()
+        execution = ApplicationExecution(
+            user_id=user_id,
+            application_id=application.id,
+            resume_filename_snapshot="resume.pdf",
+            resume_sha256="f" * 64,
+            job_snapshot={"title": "Concurrent approval-delete test"},
+            application_payload={},
+            target_url="https://example.com/apply",
+            idempotency_key="postgres-approval-delete-race",
+            status="prepared",
+            reviewed_at=datetime.now(timezone.utc),
+        )
+        db.add(execution)
+        db.commit()
+        execution_id = execution.id
+
+    delete_holder = session_factory()
+    execution_to_delete = delete_holder.scalar(
+        select(ApplicationExecution)
+        .where(ApplicationExecution.id == execution_id)
+        .with_for_update()
+    )
+    delete_holder.delete(execution_to_delete)
+    delete_holder.flush()
+
+    started = threading.Event()
+    finished = threading.Event()
+    outcome = {}
+
+    def approve_in_second_transaction():
+        with session_factory() as db:
+            db.execute(
+                text(
+                    "SELECT set_config("
+                    "'application_name', 'execution_approval_delete_worker', false)"
+                )
+            )
+            started.set()
+            try:
+                approve_application_execution(
+                    db, user_id=user_id, execution_id=execution_id
+                )
+                outcome["result"] = "approved"
+            except BaseException as exc:
+                outcome["error"] = exc
+            finally:
+                finished.set()
+
+    worker = threading.Thread(
+        target=approve_in_second_transaction, daemon=True
+    )
+    worker.start()
+
+    try:
+        assert started.wait(timeout=2), "Approval worker did not start."
+        blocked_on_lock = False
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with session_factory() as observer:
+                blocked_on_lock = observer.execute(
+                    text("""
+                        SELECT EXISTS (
+                            SELECT 1 FROM pg_stat_activity
+                            WHERE application_name = 'execution_approval_delete_worker'
+                              AND wait_event_type = 'Lock'
+                        )
+                    """)
+                ).scalar_one()
+            if blocked_on_lock or finished.is_set():
+                break
+            time.sleep(0.05)
+
+        assert blocked_on_lock, (
+            "Execution approval was not observed waiting for the deletion lock."
+        )
+    finally:
+        delete_holder.commit()
+        delete_holder.close()
+
+    assert finished.wait(timeout=5), "Execution approval remained blocked."
+    worker.join(timeout=1)
+
+    assert "error" in outcome, "Approval unexpectedly succeeded."
+    assert isinstance(outcome["error"], HTTPException)
+    assert outcome["error"].status_code == 409
