@@ -29,6 +29,7 @@ from app.services.application_preparation import (
     redeem_extension_handoff,
     start_application_submission,
     prepare_application_execution,
+    review_application_execution,
 )
 from app.models.job import Job
 from app.models.resume import Resume
@@ -1277,4 +1278,107 @@ def test_preparation_waits_for_cover_letter_edit_and_snapshots_updated_content(
         assert saved_execution.cover_letter_snapshot == (
             "Updated cover letter content."
         )
+
+def test_review_waits_for_execution_deletion_and_returns_not_found(postgres_schema):
+    session_factory = postgres_schema
+    user_id = "postgres_execution_review_delete_race_user"
+
+    with session_factory() as db:
+        job = Job(
+            title="Concurrent review-delete test",
+            company="Integration Test",
+            location="Remote",
+            source_url="https://example.com/concurrent-review-delete",
+        )
+        db.add(job)
+        db.flush()
+        application = Application(
+            job_id=job.id, user_id=user_id, status="saved"
+        )
+        db.add(application)
+        db.flush()
+        execution = ApplicationExecution(
+            user_id=user_id,
+            application_id=application.id,
+            resume_filename_snapshot="resume.pdf",
+            resume_sha256="e" * 64,
+            job_snapshot={"title": "Concurrent review-delete test"},
+            application_payload={},
+            target_url="https://example.com/apply",
+            idempotency_key="postgres-review-delete-race",
+            status="prepared",
+        )
+        db.add(execution)
+        db.commit()
+        execution_id = execution.id
+
+    delete_holder = session_factory()
+    execution_to_delete = delete_holder.scalar(
+        select(ApplicationExecution)
+        .where(ApplicationExecution.id == execution_id)
+        .with_for_update()
+    )
+    delete_holder.delete(execution_to_delete)
+    delete_holder.flush()
+
+    started = threading.Event()
+    finished = threading.Event()
+    outcome = {}
+
+    def review_in_second_transaction():
+        with session_factory() as db:
+            db.execute(
+                text(
+                    "SELECT set_config("
+                    "'application_name', 'execution_review_delete_worker', false)"
+                )
+            )
+            started.set()
+            try:
+                review_application_execution(
+                    db, user_id=user_id, execution_id=execution_id
+                )
+                outcome["result"] = "reviewed"
+            except BaseException as exc:
+                outcome["error"] = exc
+            finally:
+                finished.set()
+
+    worker = threading.Thread(
+        target=review_in_second_transaction, daemon=True
+    )
+    worker.start()
+
+    try:
+        assert started.wait(timeout=2), "Review worker did not start."
+        blocked_on_lock = False
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with session_factory() as observer:
+                blocked_on_lock = observer.execute(
+                    text("""
+                        SELECT EXISTS (
+                            SELECT 1 FROM pg_stat_activity
+                            WHERE application_name = 'execution_review_delete_worker'
+                              AND wait_event_type = 'Lock'
+                        )
+                    """)
+                ).scalar_one()
+            if blocked_on_lock or finished.is_set():
+                break
+            time.sleep(0.05)
+
+        assert blocked_on_lock, (
+            "Execution review was not observed waiting for the deletion lock."
+        )
+    finally:
+        delete_holder.commit()
+        delete_holder.close()
+
+    assert finished.wait(timeout=5), "Execution review remained blocked."
+    worker.join(timeout=1)
+
+    assert "error" in outcome, "Review unexpectedly succeeded."
+    assert isinstance(outcome["error"], HTTPException)
+    assert outcome["error"].status_code == 404
 
