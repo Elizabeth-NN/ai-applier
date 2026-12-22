@@ -1723,4 +1723,3 @@ def test_concurrent_application_creation_returns_existing_application(postgres_s
     assert len(history) == 1
     assert history[0].from_status is None
     assert history[0].to_status == "saved"
-\n
