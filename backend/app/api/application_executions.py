@@ -118,10 +118,12 @@ def delete_application_execution(
 ):
     """Remove an execution owned by the authenticated user when safe."""
     execution = db.scalar(
-        select(ApplicationExecution).where(
+        select(ApplicationExecution)
+        .where(
             ApplicationExecution.id == execution_id,
             ApplicationExecution.user_id == user_id,
         )
+        .with_for_update()
     )
 
     if execution is None:
