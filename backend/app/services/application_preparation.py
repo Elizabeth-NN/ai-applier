@@ -584,7 +584,6 @@ def approve_application_execution(
         )
 
     db.commit()
-    db.refresh(execution)
 
     return execution
 
