@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime, timezone
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from sqlalchemy import create_engine, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
@@ -36,8 +36,8 @@ from app.models.job import Job
 from app.models.resume import Resume
 from app.api.application_batches import archive_application_batch
 from app.api.application_executions import delete_application_execution
-from app.api.applications import update_application
-from app.schemas.application import ApplicationStatusUpdate
+from app.api.applications import create_application, update_application
+from app.schemas.application import ApplicationCreate, ApplicationStatusUpdate
 
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
@@ -1599,3 +1599,128 @@ def test_handoff_issuance_waits_for_execution_deletion_and_returns_conflict(
     with session_factory() as db:
         assert db.get(ApplicationExecution, execution_id) is None
 
+def test_concurrent_application_creation_returns_existing_application(postgres_schema):
+    session_factory = postgres_schema
+    user_id = "postgres_application_race_user"
+
+    with session_factory() as db:
+        job = Job(
+            title="Concurrent application test",
+            company="Integration Test",
+            location="Remote",
+            source_url="https://example.com/concurrent-application-test",
+        )
+        db.add(job)
+        db.commit()
+        job_id = job.id
+
+    lock_holder = session_factory()
+    application = Application(user_id=user_id, job_id=job_id)
+    lock_holder.add(application)
+    lock_holder.flush()
+    lock_holder.add(
+        ApplicationStatusHistory(
+            application_id=application.id,
+            user_id=user_id,
+            from_status=None,
+            to_status="saved",
+        )
+    )
+    lock_holder.flush()
+    application_id = application.id
+
+    started = threading.Event()
+    finished = threading.Event()
+    outcome = {}
+
+    def create_in_second_transaction():
+        with session_factory() as db:
+            db.execute(
+                text(
+                    "SELECT set_config("
+                    "'application_name', 'application_create_race_worker', false)"
+                )
+            )
+            started.set()
+            try:
+                response = Response()
+                created = create_application(
+                    ApplicationCreate(job_id=job_id),
+                    user_id,
+                    response,
+                    db,
+                )
+                outcome["application_id"] = created.id
+                outcome["status_code"] = response.status_code
+            except BaseException as exc:
+                outcome["error"] = exc
+            finally:
+                finished.set()
+
+    worker = threading.Thread(
+        target=create_in_second_transaction,
+        daemon=True,
+    )
+    worker.start()
+
+    try:
+        assert started.wait(timeout=2), "Creation worker did not start."
+
+        blocked_on_lock = False
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with session_factory() as observer:
+                blocked_on_lock = observer.execute(
+                    text(
+                        """
+                        SELECT EXISTS (
+                            SELECT 1
+                            FROM pg_stat_activity
+                            WHERE application_name = 'application_create_race_worker'
+                              AND wait_event_type = 'Lock'
+                        )
+                        """
+                    )
+                ).scalar_one()
+            if blocked_on_lock:
+                break
+            if finished.is_set():
+                break
+            time.sleep(0.05)
+
+        assert blocked_on_lock, (
+            "Concurrent application creation was not observed waiting "
+            "on the PostgreSQL unique constraint."
+        )
+    finally:
+        lock_holder.commit()
+        lock_holder.close()
+
+    assert finished.wait(timeout=5), "Creation worker remained blocked."
+    worker.join(timeout=1)
+
+    if "error" in outcome:
+        raise outcome["error"]
+
+    assert outcome["application_id"] == application_id
+    assert outcome["status_code"] == 200
+
+    with session_factory() as db:
+        applications = db.scalars(
+            select(Application).where(
+                Application.user_id == user_id,
+                Application.job_id == job_id,
+            )
+        ).all()
+        history = db.scalars(
+            select(ApplicationStatusHistory).where(
+                ApplicationStatusHistory.application_id == application_id,
+                ApplicationStatusHistory.user_id == user_id,
+            )
+        ).all()
+
+    assert len(applications) == 1
+    assert len(history) == 1
+    assert history[0].from_status is None
+    assert history[0].to_status == "saved"
+\n
