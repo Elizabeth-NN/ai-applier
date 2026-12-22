@@ -1723,3 +1723,138 @@ def test_concurrent_application_creation_returns_existing_application(postgres_s
     assert len(history) == 1
     assert history[0].from_status is None
     assert history[0].to_status == "saved"
+
+def test_concurrent_submission_start_allows_only_one_attempt(postgres_schema):
+    session_factory = postgres_schema
+    user_id = "postgres_submission_start_race_user"
+
+    with session_factory() as db:
+        job = Job(
+            title="Concurrent submission start test",
+            company="Integration Test",
+            location="Remote",
+            source_url="https://example.com/concurrent-submission-start",
+        )
+        db.add(job)
+        db.flush()
+
+        application = Application(user_id=user_id, job_id=job.id)
+        db.add(application)
+        db.flush()
+
+        execution = ApplicationExecution(
+            user_id=user_id,
+            application_id=application.id,
+            resume_filename_snapshot="resume.pdf",
+            resume_sha256="a" * 64,
+            job_snapshot={"title": job.title},
+            application_payload={},
+            target_url="https://boards.greenhouse.io/example/jobs/123",
+            ats_platform="greenhouse",
+            status="approved",
+            idempotency_key="concurrent-submission-start",
+            reviewed_at=datetime.now(timezone.utc),
+            approved_at=datetime.now(timezone.utc),
+        )
+        db.add(execution)
+        db.commit()
+        execution_id = execution.id
+
+    first_attempt_id = str(uuid.uuid4())
+    lock_holder = session_factory()
+    result = lock_holder.execute(
+        update(ApplicationExecution)
+        .where(
+            ApplicationExecution.id == execution_id,
+            ApplicationExecution.user_id == user_id,
+            ApplicationExecution.status == "approved",
+            ApplicationExecution.submission_attempt_id.is_(None),
+        )
+        .values(
+            status="submitting",
+            submission_attempt_id=first_attempt_id,
+            submission_started_at=datetime.now(timezone.utc),
+        )
+    )
+    assert result.rowcount == 1
+
+    started = threading.Event()
+    finished = threading.Event()
+    outcome = {}
+
+    def start_in_second_transaction():
+        with session_factory() as db:
+            db.execute(
+                text(
+                    "SELECT set_config("
+                    "'application_name', 'submission_start_race_worker', false)"
+                )
+            )
+            started.set()
+            try:
+                start_application_submission(
+                    db,
+                    user_id=user_id,
+                    execution_id=execution_id,
+                )
+                outcome["status_code"] = 200
+            except HTTPException as exc:
+                outcome["status_code"] = exc.status_code
+            except BaseException as exc:
+                outcome["error"] = exc
+            finally:
+                finished.set()
+
+    worker = threading.Thread(
+        target=start_in_second_transaction,
+        daemon=True,
+    )
+    worker.start()
+
+    try:
+        assert started.wait(timeout=2), "Submission worker did not start."
+
+        blocked_on_lock = False
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with session_factory() as observer:
+                blocked_on_lock = observer.execute(
+                    text(
+                        """
+                        SELECT EXISTS (
+                            SELECT 1
+                            FROM pg_stat_activity
+                            WHERE application_name = 'submission_start_race_worker'
+                              AND wait_event_type = 'Lock'
+                        )
+                        """
+                    )
+                ).scalar_one()
+            if blocked_on_lock or finished.is_set():
+                break
+            time.sleep(0.05)
+
+        assert blocked_on_lock, (
+            "Concurrent submission start was not observed waiting "
+            "on the execution row update."
+        )
+    finally:
+        lock_holder.commit()
+        lock_holder.close()
+
+    assert finished.wait(timeout=5), "Submission worker remained blocked."
+    worker.join(timeout=1)
+
+    if "error" in outcome:
+        raise outcome["error"]
+
+    assert outcome["status_code"] == 409
+
+    with session_factory() as db:
+        persisted = db.get(ApplicationExecution, execution_id)
+
+    assert persisted is not None
+    assert persisted.status == "submitting"
+    assert persisted.submission_attempt_id == first_attempt_id
+    assert persisted.submission_started_at is not None
+\n
