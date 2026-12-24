@@ -18,6 +18,7 @@ from app.models.application import Application
 from app.models.application_execution import ApplicationExecution
 from app.models.cover_letter_draft import CoverLetterDraft
 from app.models.application_status_history import ApplicationStatusHistory
+from app.models.candidate_answer import CandidateAnswer
 from app.models.application_batch import ApplicationBatch
 from app.models.automation_run import AutomationRun
 from app.models.automation_task import AutomationTask
@@ -1994,3 +1995,153 @@ def test_concurrent_himalayas_batches_advance_cursor_in_order(
     assert state.cursor == "cursor-3"
     assert state.pages_fetched == 5
     assert state.status == "running"
+
+def test_preparation_waits_for_candidate_answer_edit_and_rejects_unapproved_answer(
+    postgres_schema, tmp_path, monkeypatch
+):
+    session_factory = postgres_schema
+    user_id = "postgres_candidate_answer_preparation_race_user"
+    resume_bytes = b"PostgreSQL candidate answer preparation lock test."
+    (tmp_path / "resume.pdf").write_bytes(resume_bytes)
+
+    import app.services.application_preparation as preparation
+
+    monkeypatch.setattr(preparation, "_resume_storage_dir", lambda: tmp_path)
+    monkeypatch.setattr(
+        preparation,
+        "extract_resume_text",
+        lambda content, filename: "Valid extracted resume text.",
+    )
+
+    with session_factory() as db:
+        job = Job(
+            title="Candidate answer preparation race test",
+            company="Integration Test",
+            location="Remote",
+            source_url="https://example.com/candidate-answer-preparation-race",
+        )
+        db.add(job)
+        db.flush()
+
+        application = Application(
+            job_id=job.id,
+            user_id=user_id,
+            status="saved",
+        )
+        resume = Resume(
+            user_id=user_id,
+            original_filename="resume.pdf",
+            storage_key="resume.pdf",
+            content_type="application/pdf",
+            size_bytes=len(resume_bytes),
+            deletion_pending=False,
+        )
+        answer = CandidateAnswer(
+            user_id=user_id,
+            question_key="python_experience",
+            question_label="Python experience",
+            question_aliases=[],
+            answer="I have built Python applications.",
+            is_user_authored=True,
+            is_approved=True,
+        )
+        db.add_all([application, resume, answer])
+        db.commit()
+        application_id = application.id
+        resume_id = resume.id
+        answer_id = answer.id
+
+    lock_holder = session_factory()
+    answer_to_edit = lock_holder.execute(
+        select(CandidateAnswer)
+        .where(CandidateAnswer.id == answer_id)
+        .with_for_update()
+    ).scalar_one()
+    answer_to_edit.is_approved = False
+
+    started = threading.Event()
+    finished = threading.Event()
+    outcome = {}
+
+    def prepare_in_second_transaction():
+        with session_factory() as db:
+            db.execute(
+                text(
+                    "SELECT set_config("
+                    "'application_name', "
+                    "'candidate_answer_preparation_lock_worker', false)"
+                )
+            )
+            started.set()
+            try:
+                outcome["execution"] = prepare_application_execution(
+                    db,
+                    user_id=user_id,
+                    application_id=application_id,
+                    resume_id=resume_id,
+                    idempotency_key="postgres-candidate-answer-preparation-race",
+                    candidate_answer_ids=[answer_id],
+                )
+            except BaseException as exc:
+                outcome["error"] = exc
+            finally:
+                finished.set()
+
+    worker = threading.Thread(
+        target=prepare_in_second_transaction,
+        daemon=True,
+    )
+    worker.start()
+
+    try:
+        assert started.wait(timeout=2), "Preparation worker did not start."
+
+        blocked_on_lock = False
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with session_factory() as observer:
+                blocked_on_lock = observer.execute(
+                    text(
+                        """
+                        SELECT EXISTS (
+                            SELECT 1
+                            FROM pg_stat_activity
+                            WHERE application_name =
+                                'candidate_answer_preparation_lock_worker'
+                              AND wait_event_type = 'Lock'
+                        )
+                        """
+                    )
+                ).scalar_one()
+            if blocked_on_lock or finished.is_set():
+                break
+            time.sleep(0.05)
+
+        assert blocked_on_lock, (
+            "Preparation was not observed waiting for the candidate-answer row lock."
+        )
+        lock_holder.commit()
+    finally:
+        if lock_holder.in_transaction():
+            lock_holder.rollback()
+        lock_holder.close()
+
+    assert finished.wait(timeout=5), "Preparation remained blocked."
+    worker.join(timeout=1)
+
+    assert "execution" not in outcome
+    assert isinstance(outcome.get("error"), HTTPException)
+    assert outcome["error"].status_code == 422
+
+    with session_factory() as db:
+        saved_answer = db.get(CandidateAnswer, answer_id)
+        assert saved_answer.is_approved is False
+        executions = db.scalars(
+            select(ApplicationExecution).where(
+                ApplicationExecution.user_id == user_id,
+                ApplicationExecution.idempotency_key
+                == "postgres-candidate-answer-preparation-race",
+            )
+        ).all()
+        assert executions == []
+
