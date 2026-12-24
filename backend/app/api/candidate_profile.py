@@ -61,12 +61,18 @@ class ResumeFillResult(BaseModel):
     unmapped_fields: list[str]
 
 
-def _get_profile(user_id: str, db: Session) -> CandidateProfile | None:
-    return db.scalar(
-        select(CandidateProfile).where(
-            CandidateProfile.user_id == user_id,
-        )
+def _get_profile(
+    user_id: str,
+    db: Session,
+    *,
+    for_update: bool = False,
+) -> CandidateProfile | None:
+    statement = select(CandidateProfile).where(
+        CandidateProfile.user_id == user_id,
     )
+    if for_update:
+        statement = statement.with_for_update()
+    return db.scalar(statement)
 
 
 def _is_empty(value) -> bool:
@@ -203,7 +209,7 @@ def upsert_candidate_profile(
     user_id: CurrentUser,
     db: Session = Depends(get_db),
 ):
-    profile = _get_profile(user_id, db)
+    profile = _get_profile(user_id, db, for_update=True)
 
     if profile is None:
         profile = CandidateProfile(user_id=user_id)
@@ -249,7 +255,7 @@ def fill_candidate_profile_from_resume(
             detail="Could not extract any profile information from this resume.",
         )
 
-    profile = _get_profile(user_id, db)
+    profile = _get_profile(user_id, db, for_update=True)
     if profile is None:
         profile = CandidateProfile(user_id=user_id)
         db.add(profile)
