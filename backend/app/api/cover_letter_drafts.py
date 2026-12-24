@@ -105,10 +105,12 @@ def update_cover_letter_draft(
     db: Session = Depends(get_db),
 ):
     draft = db.scalar(
-        select(CoverLetterDraft).where(
+        select(CoverLetterDraft)
+        .where(
             CoverLetterDraft.id == draft_id,
             CoverLetterDraft.user_id == user_id,
         )
+        .with_for_update()
     )
 
     if draft is None:
