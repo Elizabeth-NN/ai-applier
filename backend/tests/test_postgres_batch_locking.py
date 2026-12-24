@@ -2249,3 +2249,120 @@ def test_concurrent_campaign_updates_preserve_both_changes(postgres_schema):
         saved_campaign = db.get(ApplicationCampaign, campaign_id)
         assert saved_campaign.name == "Updated campaign name"
         assert saved_campaign.target_applications == 250
+
+
+def test_concurrent_cover_letter_updates_preserve_both_changes(postgres_schema):
+    from app.api.cover_letter_drafts import update_cover_letter_draft
+    from app.schemas.cover_letter_draft import CoverLetterDraftUpdate
+
+    session_factory = postgres_schema
+    user_id = "postgres_cover_letter_update_user"
+
+    with session_factory() as db:
+        job = Job(
+            title="Cover letter update race test",
+            company="Integration Test",
+            location="Remote",
+            source_url="https://example.com/cover-letter-update-race",
+        )
+        db.add(job)
+        db.flush()
+
+        application = Application(
+            job_id=job.id,
+            user_id=user_id,
+            status="saved",
+        )
+        db.add(application)
+        db.flush()
+
+        draft = CoverLetterDraft(
+            application_id=application.id,
+            user_id=user_id,
+            title="Original title",
+            content="Original content.",
+        )
+        db.add(draft)
+        db.commit()
+        draft_id = draft.id
+
+    lock_holder = session_factory()
+    draft_to_edit = lock_holder.execute(
+        select(CoverLetterDraft)
+        .where(CoverLetterDraft.id == draft_id)
+        .with_for_update()
+    ).scalar_one()
+    draft_to_edit.content = "Updated content from first transaction."
+
+    started = threading.Event()
+    finished = threading.Event()
+    outcome = {}
+
+    def update_in_second_transaction():
+        with session_factory() as db:
+            db.execute(
+                text(
+                    "SELECT set_config("
+                    "'application_name', "
+                    "'cover_letter_update_race_worker', false)"
+                )
+            )
+            started.set()
+            try:
+                outcome["draft"] = update_cover_letter_draft(
+                    draft_id,
+                    CoverLetterDraftUpdate(title="Updated title"),
+                    user_id,
+                    db,
+                )
+            except BaseException as exc:
+                outcome["error"] = exc
+            finally:
+                finished.set()
+
+    worker = threading.Thread(
+        target=update_in_second_transaction,
+        daemon=True,
+    )
+    worker.start()
+
+    try:
+        assert started.wait(timeout=2), "Cover-letter update worker did not start."
+
+        blocked_on_lock = False
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with session_factory() as observer:
+                blocked_on_lock = observer.execute(
+                    text(
+                        """
+                        SELECT EXISTS (
+                            SELECT 1
+                            FROM pg_stat_activity
+                            WHERE application_name = 'cover_letter_update_race_worker'
+                              AND wait_event_type = 'Lock'
+                        )
+                        """
+                    )
+                ).scalar_one()
+            if blocked_on_lock or finished.is_set():
+                break
+            time.sleep(0.05)
+
+        assert blocked_on_lock, (
+            "Cover-letter PATCH was not observed waiting for the draft row lock."
+        )
+        lock_holder.commit()
+    finally:
+        if lock_holder.in_transaction():
+            lock_holder.rollback()
+        lock_holder.close()
+
+    assert finished.wait(timeout=5), "Cover-letter PATCH remained blocked."
+    worker.join(timeout=1)
+    assert "error" not in outcome, repr(outcome.get("error"))
+
+    with session_factory() as db:
+        saved_draft = db.get(CoverLetterDraft, draft_id)
+        assert saved_draft.title == "Updated title"
+        assert saved_draft.content == "Updated content from first transaction."
