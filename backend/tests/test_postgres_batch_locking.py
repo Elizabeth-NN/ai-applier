@@ -19,6 +19,7 @@ from app.models.application_execution import ApplicationExecution
 from app.models.cover_letter_draft import CoverLetterDraft
 from app.models.application_status_history import ApplicationStatusHistory
 from app.models.candidate_answer import CandidateAnswer
+from app.models.candidate_profile import CandidateProfile
 from app.models.application_batch import ApplicationBatch
 from app.models.automation_run import AutomationRun
 from app.models.automation_task import AutomationTask
@@ -2366,3 +2367,104 @@ def test_concurrent_cover_letter_updates_preserve_both_changes(postgres_schema):
         saved_draft = db.get(CoverLetterDraft, draft_id)
         assert saved_draft.title == "Updated title"
         assert saved_draft.content == "Updated content from first transaction."
+
+
+def test_concurrent_candidate_profile_updates_serialize(postgres_schema):
+    from app.api.candidate_profile import upsert_candidate_profile
+    from app.schemas.candidate_profile import CandidateProfileUpsert
+
+    session_factory = postgres_schema
+    user_id = "postgres_candidate_profile_update_user"
+
+    with session_factory() as db:
+        profile = CandidateProfile(
+            user_id=user_id,
+            full_name="Original name",
+            skills=["Python"],
+        )
+        db.add(profile)
+        db.commit()
+        profile_id = profile.id
+
+    lock_holder = session_factory()
+    profile_to_edit = lock_holder.execute(
+        select(CandidateProfile)
+        .where(CandidateProfile.id == profile_id)
+        .with_for_update()
+    ).scalar_one()
+    profile_to_edit.full_name = "First transaction name"
+
+    started = threading.Event()
+    finished = threading.Event()
+    outcome = {}
+
+    def update_in_second_transaction():
+        with session_factory() as db:
+            db.execute(
+                text(
+                    "SELECT set_config("
+                    "'application_name', "
+                    "'candidate_profile_update_worker', false)"
+                )
+            )
+            started.set()
+            try:
+                outcome["profile"] = upsert_candidate_profile(
+                    CandidateProfileUpsert(
+                        full_name="Second transaction name",
+                        skills=["FastAPI"],
+                    ),
+                    user_id,
+                    db,
+                )
+            except BaseException as exc:
+                outcome["error"] = exc
+            finally:
+                finished.set()
+
+    worker = threading.Thread(
+        target=update_in_second_transaction,
+        daemon=True,
+    )
+    worker.start()
+
+    try:
+        assert started.wait(timeout=2), "Candidate-profile worker did not start."
+
+        blocked_on_lock = False
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with session_factory() as observer:
+                blocked_on_lock = observer.execute(
+                    text(
+                        """
+                        SELECT EXISTS (
+                            SELECT 1
+                            FROM pg_stat_activity
+                            WHERE application_name = 'candidate_profile_update_worker'
+                              AND wait_event_type = 'Lock'
+                        )
+                        """
+                    )
+                ).scalar_one()
+            if blocked_on_lock or finished.is_set():
+                break
+            time.sleep(0.05)
+
+        assert blocked_on_lock, (
+            "Candidate-profile PUT was not observed waiting for the profile row lock."
+        )
+        lock_holder.commit()
+    finally:
+        if lock_holder.in_transaction():
+            lock_holder.rollback()
+        lock_holder.close()
+
+    assert finished.wait(timeout=5), "Candidate-profile PUT remained blocked."
+    worker.join(timeout=1)
+    assert "error" not in outcome, repr(outcome.get("error"))
+
+    with session_factory() as db:
+        saved_profile = db.get(CandidateProfile, profile_id)
+        assert saved_profile.full_name == "Second transaction name"
+        assert saved_profile.skills == ["FastAPI"]
