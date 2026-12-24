@@ -2145,3 +2145,107 @@ def test_preparation_waits_for_candidate_answer_edit_and_rejects_unapproved_answ
         ).all()
         assert executions == []
 
+
+
+def test_concurrent_campaign_updates_preserve_both_changes(postgres_schema):
+    from datetime import date, timedelta
+
+    from app.api.application_campaigns import update_application_campaign
+    from app.models.application_campaign import ApplicationCampaign
+    from app.schemas.application_campaign import ApplicationCampaignUpdate
+
+    session_factory = postgres_schema
+    user_id = "postgres_campaign_update_user"
+
+    with session_factory() as db:
+        campaign = ApplicationCampaign(
+            user_id=user_id,
+            name="Original campaign",
+            target_applications=500,
+            starts_on=date.today(),
+            deadline_on=date.today() + timedelta(days=56),
+        )
+        db.add(campaign)
+        db.commit()
+        campaign_id = campaign.id
+
+    lock_holder = session_factory()
+    campaign_to_edit = lock_holder.execute(
+        select(ApplicationCampaign)
+        .where(ApplicationCampaign.id == campaign_id)
+        .with_for_update()
+    ).scalar_one()
+    campaign_to_edit.name = "Updated campaign name"
+
+    started = threading.Event()
+    finished = threading.Event()
+    outcome = {}
+
+    def update_in_second_transaction():
+        with session_factory() as db:
+            db.execute(
+                text(
+                    "SELECT set_config("
+                    "'application_name', "
+                    "'campaign_update_race_worker', false)"
+                )
+            )
+            started.set()
+            try:
+                outcome["campaign"] = update_application_campaign(
+                    campaign_id,
+                    ApplicationCampaignUpdate(target_applications=250),
+                    user_id,
+                    db,
+                )
+            except BaseException as exc:
+                outcome["error"] = exc
+            finally:
+                finished.set()
+
+    worker = threading.Thread(
+        target=update_in_second_transaction,
+        daemon=True,
+    )
+    worker.start()
+
+    try:
+        assert started.wait(timeout=2), "Campaign update worker did not start."
+
+        blocked_on_lock = False
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with session_factory() as observer:
+                blocked_on_lock = observer.execute(
+                    text(
+                        """
+                        SELECT EXISTS (
+                            SELECT 1
+                            FROM pg_stat_activity
+                            WHERE application_name = 'campaign_update_race_worker'
+                              AND wait_event_type = 'Lock'
+                        )
+                        """
+                    )
+                ).scalar_one()
+            if blocked_on_lock or finished.is_set():
+                break
+            time.sleep(0.05)
+
+        assert blocked_on_lock, (
+            "Campaign PATCH was not observed waiting for the campaign row lock."
+        )
+        lock_holder.commit()
+    finally:
+        if lock_holder.in_transaction():
+            lock_holder.rollback()
+        lock_holder.close()
+
+    assert finished.wait(timeout=5), "Campaign PATCH remained blocked."
+    worker.join(timeout=1)
+    assert "error" not in outcome, repr(outcome.get("error"))
+
+    with session_factory() as db:
+        saved_campaign = db.get(ApplicationCampaign, campaign_id)
+        assert saved_campaign.name == "Updated campaign name"
+        assert saved_campaign.target_applications == 250
