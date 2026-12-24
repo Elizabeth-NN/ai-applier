@@ -26,13 +26,17 @@ def _get_owned_campaign(
     db: Session,
     campaign_id: int,
     user_id: str,
+    *,
+    for_update: bool = False,
 ) -> ApplicationCampaign:
-    campaign = db.scalar(
-        select(ApplicationCampaign).where(
-            ApplicationCampaign.id == campaign_id,
-            ApplicationCampaign.user_id == user_id,
-        )
+    statement = select(ApplicationCampaign).where(
+        ApplicationCampaign.id == campaign_id,
+        ApplicationCampaign.user_id == user_id,
     )
+    if for_update:
+        statement = statement.with_for_update()
+
+    campaign = db.scalar(statement)
 
     if campaign is None:
         raise HTTPException(
@@ -108,7 +112,9 @@ def update_application_campaign(
     user_id: CurrentUser,
     db: Session = Depends(get_db),
 ):
-    campaign = _get_owned_campaign(db, campaign_id, user_id)
+    campaign = _get_owned_campaign(
+        db, campaign_id, user_id, for_update=True
+    )
     changes = payload.model_dump(exclude_unset=True)
 
     if "name" in changes and changes["name"] is None:
