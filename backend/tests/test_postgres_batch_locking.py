@@ -1857,4 +1857,140 @@ def test_concurrent_submission_start_allows_only_one_attempt(postgres_schema):
     assert persisted.status == "submitting"
     assert persisted.submission_attempt_id == first_attempt_id
     assert persisted.submission_started_at is not None
-\n
+
+def test_concurrent_himalayas_batches_advance_cursor_in_order(
+    postgres_schema, monkeypatch
+):
+    from app.models.himalayas_ingestion_state import HimalayasIngestionState
+    from app.services import job_ingestion
+
+    session_factory = postgres_schema
+    with session_factory() as db:
+        db.add(
+            HimalayasIngestionState(
+                id=1,
+                cursor="cursor-1",
+                status="running",
+                processed_batches={},
+            )
+        )
+        db.commit()
+
+    first_fetch_started = threading.Event()
+    release_first_fetch = threading.Event()
+    second_started = threading.Event()
+    second_finished = threading.Event()
+    calls = []
+    calls_lock = threading.Lock()
+    outcomes = {}
+
+    def fake_fetch(*, cursor=None, max_pages=5):
+        with calls_lock:
+            calls.append(cursor)
+            call_number = len(calls)
+
+        if call_number == 1:
+            first_fetch_started.set()
+            if not release_first_fetch.wait(timeout=10):
+                raise TimeoutError("First Himalayas fetch was not released.")
+            return {
+                "jobs": [],
+                "next_cursor": "cursor-2",
+                "pages_fetched": 2,
+                "complete": False,
+            }
+
+        return {
+            "jobs": [],
+            "next_cursor": "cursor-3",
+            "pages_fetched": 3,
+            "complete": False,
+        }
+
+    monkeypatch.setattr(job_ingestion, "fetch_himalayas_batch", fake_fetch)
+
+    def run_first_batch():
+        with session_factory() as db:
+            try:
+                outcomes["first"] = job_ingestion.ingest_himalayas_batch(
+                    db, max_pages=5
+                )
+            except BaseException as exc:
+                outcomes["first_error"] = exc
+
+    def run_second_batch():
+        with session_factory() as db:
+            db.execute(
+                text(
+                    "SELECT set_config("
+                    "'application_name', 'himalayas_cursor_race_worker', false)"
+                )
+            )
+            second_started.set()
+            try:
+                outcomes["second"] = job_ingestion.ingest_himalayas_batch(
+                    db, max_pages=5
+                )
+            except BaseException as exc:
+                outcomes["second_error"] = exc
+            finally:
+                second_finished.set()
+
+    first_worker = threading.Thread(target=run_first_batch, daemon=True)
+    second_worker = threading.Thread(target=run_second_batch, daemon=True)
+    first_worker.start()
+
+    try:
+        assert first_fetch_started.wait(timeout=5), (
+            "First Himalayas batch did not reach its fetch."
+        )
+        second_worker.start()
+        assert second_started.wait(timeout=2), (
+            "Second Himalayas batch worker did not start."
+        )
+
+        blocked_on_lock = False
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with session_factory() as observer:
+                blocked_on_lock = observer.execute(
+                    text(
+                        """
+                        SELECT EXISTS (
+                            SELECT 1
+                            FROM pg_stat_activity
+                            WHERE application_name = 'himalayas_cursor_race_worker'
+                              AND wait_event_type = 'Lock'
+                        )
+                        """
+                    )
+                ).scalar_one()
+            if blocked_on_lock or second_finished.is_set():
+                break
+            time.sleep(0.05)
+
+        assert blocked_on_lock, (
+            "Second Himalayas batch was not observed waiting on the state-row lock."
+        )
+    finally:
+        release_first_fetch.set()
+
+    first_worker.join(timeout=10)
+    second_worker.join(timeout=10)
+    assert not first_worker.is_alive(), "First Himalayas batch remained blocked."
+    assert not second_worker.is_alive(), "Second Himalayas batch remained blocked."
+
+    if "first_error" in outcomes:
+        raise outcomes["first_error"]
+    if "second_error" in outcomes:
+        raise outcomes["second_error"]
+
+    with session_factory() as db:
+        state = db.get(HimalayasIngestionState, 1)
+
+    assert calls == ["cursor-1", "cursor-2"]
+    assert outcomes["first"]["pages_fetched"] == 2
+    assert outcomes["second"]["pages_fetched"] == 5
+    assert state.cursor == "cursor-3"
+    assert state.pages_fetched == 5
+    assert state.status == "running"
