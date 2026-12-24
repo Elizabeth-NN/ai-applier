@@ -101,7 +101,7 @@ def update_candidate_answer(
         select(CandidateAnswer).where(
             CandidateAnswer.id == answer_id,
             CandidateAnswer.user_id == user_id,
-        )
+        ).with_for_update()
     )
 
     if answer is None:
@@ -131,7 +131,7 @@ def approve_candidate_answer(
         select(CandidateAnswer).where(
             CandidateAnswer.id == answer_id,
             CandidateAnswer.user_id == user_id,
-        )
+        ).with_for_update()
     )
 
     if answer is None:
@@ -159,7 +159,7 @@ def delete_candidate_answer(
         select(CandidateAnswer).where(
             CandidateAnswer.id == answer_id,
             CandidateAnswer.user_id == user_id,
-        )
+        ).with_for_update()
     )
 
     if answer is None:

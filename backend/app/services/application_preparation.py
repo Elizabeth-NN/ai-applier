@@ -287,7 +287,7 @@ def prepare_application_execution(
                 CandidateAnswer.user_id == user_id,
                 CandidateAnswer.is_user_authored.is_(True),
                 CandidateAnswer.is_approved.is_(True),
-            )
+            ).with_for_update()
         ).all()
 
         if len(candidate_answers) != len(selected_answer_ids):
