@@ -2468,3 +2468,110 @@ def test_concurrent_candidate_profile_updates_serialize(postgres_schema):
         saved_profile = db.get(CandidateProfile, profile_id)
         assert saved_profile.full_name == "Second transaction name"
         assert saved_profile.skills == ["FastAPI"]
+
+
+def test_concurrent_candidate_profile_creation_recovers_unique_conflict(
+    postgres_schema,
+):
+    from app.api.candidate_profile import upsert_candidate_profile
+    from app.schemas.candidate_profile import CandidateProfileUpsert
+
+    session_factory = postgres_schema
+    user_id = "postgres_candidate_profile_create_race_user"
+
+    lock_holder = session_factory()
+    lock_holder.add(
+        CandidateProfile(
+            user_id=user_id,
+            full_name="First transaction name",
+            skills=["Python"],
+        )
+    )
+    lock_holder.flush()
+
+    started = threading.Event()
+    finished = threading.Event()
+    outcome = {}
+
+    def create_in_second_transaction():
+        with session_factory() as db:
+            db.execute(
+                text(
+                    "SELECT set_config("
+                    "'application_name', "
+                    "'candidate_profile_create_race_worker', false)"
+                )
+            )
+            started.set()
+            try:
+                outcome["profile"] = upsert_candidate_profile(
+                    CandidateProfileUpsert(
+                        full_name="Second transaction name",
+                        skills=["FastAPI"],
+                    ),
+                    user_id,
+                    db,
+                )
+            except BaseException as exc:
+                outcome["error"] = exc
+            finally:
+                finished.set()
+
+    worker = threading.Thread(
+        target=create_in_second_transaction,
+        daemon=True,
+    )
+    worker.start()
+
+    try:
+        assert started.wait(timeout=2), (
+            "Candidate-profile creation worker did not start."
+        )
+
+        blocked_on_lock = False
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with session_factory() as observer:
+                blocked_on_lock = observer.execute(
+                    text(
+                        """
+                        SELECT EXISTS (
+                            SELECT 1
+                            FROM pg_stat_activity
+                            WHERE application_name =
+                                'candidate_profile_create_race_worker'
+                              AND wait_event_type = 'Lock'
+                        )
+                        """
+                    )
+                ).scalar_one()
+            if blocked_on_lock or finished.is_set():
+                break
+            time.sleep(0.05)
+
+        assert blocked_on_lock, (
+            "Candidate-profile creation was not observed waiting "
+            "on the concurrent unique insert."
+        )
+        lock_holder.commit()
+    finally:
+        if lock_holder.in_transaction():
+            lock_holder.rollback()
+        lock_holder.close()
+
+    assert finished.wait(timeout=5), (
+        "Candidate-profile creation remained blocked."
+    )
+    worker.join(timeout=1)
+    assert "error" not in outcome, repr(outcome.get("error"))
+
+    with session_factory() as db:
+        profiles = db.scalars(
+            select(CandidateProfile).where(
+                CandidateProfile.user_id == user_id,
+            )
+        ).all()
+
+        assert len(profiles) == 1
+        assert profiles[0].full_name == "Second transaction name"
+        assert profiles[0].skills == ["FastAPI"]
