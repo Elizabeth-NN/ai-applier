@@ -96,14 +96,21 @@ def _validate_file(filename: str, content: bytes) -> str:
     )
 
 
-def get_owned_resume(resume_id: int, user_id: str, db: Session) -> Resume:
-    resume = db.scalar(
-        select(Resume).where(
-            Resume.id == resume_id,
-            Resume.user_id == user_id,
-            Resume.deletion_pending.is_(False),
-        )
+def get_owned_resume(
+    resume_id: int,
+    user_id: str,
+    db: Session,
+    *,
+    for_update: bool = False,
+) -> Resume:
+    statement = select(Resume).where(
+        Resume.id == resume_id,
+        Resume.user_id == user_id,
+        Resume.deletion_pending.is_(False),
     )
+    if for_update:
+        statement = statement.with_for_update()
+    resume = db.scalar(statement)
     if resume is None:
         raise HTTPException(status_code=404, detail="Resume not found")
     return resume
@@ -761,7 +768,7 @@ def parse_resume(
     db: Session = Depends(get_db),
 ):
     """Preview what would be extracted from the resume (nothing is saved)."""
-    resume = get_owned_resume(resume_id, user_id, db)
+    resume = get_owned_resume(resume_id, user_id, db, for_update=True)
     return parse_resume_fields(extract_resume_text(resume))
 
 
@@ -773,7 +780,7 @@ def download_resume(
 ):
     from urllib.parse import quote
 
-    resume = get_owned_resume(resume_id, user_id, db)
+    resume = get_owned_resume(resume_id, user_id, db, for_update=True)
     content = read_resume_bytes(resume)
     filename = _safe_filename(resume.original_filename)
 
