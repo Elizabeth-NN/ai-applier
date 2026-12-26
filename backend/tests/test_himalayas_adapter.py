@@ -4,7 +4,6 @@ import pytest
 from app.services.himalayas_adapter import (
     HIMALAYAS_API_URL,
     HimalayasAPIError,
-    fetch_himalayas_jobs,
     normalize_job,
 )
 
@@ -104,99 +103,6 @@ def test_normalize_job_rejects_invalid_fields(overrides):
 
     with pytest.raises(HimalayasAPIError):
         normalize_job(raw)
-
-
-def test_fetch_himalayas_jobs_follows_cursor_pagination():
-    requests = []
-
-    def handler(request):
-        requests.append(request)
-
-        if len(requests) == 1:
-            return httpx.Response(
-                200,
-                json={
-                    "jobs": [sample_job("https://himalayas.app/jobs/one")],
-                    "nextCursor": "cursor-two",
-                    "limit": 20,
-                    "totalCount": 2,
-                },
-            )
-
-        return httpx.Response(
-            200,
-            json={
-                "jobs": [sample_job("https://himalayas.app/jobs/two")],
-                "limit": 20,
-                "totalCount": 2,
-            },
-        )
-
-    with make_client(handler) as client:
-        results = fetch_himalayas_jobs(client=client)
-
-    assert len(results) == 2
-    assert [job["source_job_id"] for job in results] == [
-        "https://himalayas.app/jobs/one",
-        "https://himalayas.app/jobs/two",
-    ]
-    assert str(requests[0].url).split("?")[0] == HIMALAYAS_API_URL
-    assert requests[0].url.params["limit"] == "20"
-    assert requests[0].url.params["limit"] == "20"
-    assert requests[1].url.params["cursor"] == "cursor-two"
-
-
-def test_fetch_himalayas_jobs_rejects_invalid_response():
-    def handler(_request):
-        return httpx.Response(200, json={"jobs": "not-a-list"})
-
-    with make_client(handler) as client:
-        with pytest.raises(HimalayasAPIError):
-            fetch_himalayas_jobs(client=client)
-
-
-def test_fetch_himalayas_jobs_rejects_http_failure():
-    def handler(_request):
-        return httpx.Response(503, json={"error": "unavailable"})
-
-    with make_client(handler) as client:
-        with pytest.raises(HimalayasAPIError):
-            fetch_himalayas_jobs(client=client)
-
-
-def test_fetch_himalayas_jobs_rejects_repeated_cursor():
-    def handler(_request):
-        return httpx.Response(
-            200,
-            json={
-                "jobs": [],
-                "nextCursor": "same-cursor",
-            },
-        )
-
-    with make_client(handler) as client:
-        with pytest.raises(HimalayasAPIError, match="repeated cursor"):
-            fetch_himalayas_jobs(client=client)
-
-
-def test_fetch_himalayas_jobs_rejects_page_limit():
-    def handler(_request):
-        return httpx.Response(
-            200,
-            json={
-                "jobs": [],
-                "nextCursor": "cursor-one",
-            },
-        )
-
-    with make_client(handler) as client:
-        with pytest.raises(HimalayasAPIError, match="safety limit"):
-            fetch_himalayas_jobs(max_pages=1, client=client)
-
-
-def test_fetch_himalayas_jobs_rejects_invalid_max_pages():
-    with pytest.raises(ValueError):
-        fetch_himalayas_jobs(max_pages=0)
 
 
 def test_adapter_uses_documented_public_endpoint():

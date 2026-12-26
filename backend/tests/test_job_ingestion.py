@@ -228,53 +228,9 @@ def incoming_himalayas_job(title="Remote Python Developer", expires_at=None):
     }
 
 
-def test_himalayas_ingestion_inserts_active_job(db_session, monkeypatch):
-    fields = incoming_himalayas_job()
-    monkeypatch.setattr(
-        job_ingestion, "fetch_himalayas_jobs", lambda: [fields]
-    )
-
-    result = job_ingestion.ingest_himalayas_jobs(db_session)
-    job = db_session.scalar(
-        select(Job).where(Job.source_name == "himalayas")
-    )
-
-    assert result == {
-        "fetched": 1, "inserted": 1, "updated": 0, "expired": 0
-    }
-    assert job is not None
-    assert job.source_url == fields["source_url"]
-    assert job.source_job_id == fields["source_job_id"]
-    assert job.timezone_restrictions == [-5, -4]
-    assert job.expires_at is not None
 
 
-def test_himalayas_ingestion_updates_without_duplicate(
-    db_session, monkeypatch
-):
-    fields = incoming_himalayas_job()
-    monkeypatch.setattr(
-        job_ingestion, "fetch_himalayas_jobs", lambda: [fields]
-    )
-    job_ingestion.ingest_himalayas_jobs(db_session)
-
-    monkeypatch.setattr(
-        job_ingestion,
-        "fetch_himalayas_jobs",
-        lambda: [incoming_himalayas_job(title="Updated Developer")],
-    )
-    result = job_ingestion.ingest_himalayas_jobs(db_session)
-
-    assert result["inserted"] == 0
-    assert result["updated"] == 1
-    assert db_session.scalar(select(func.count()).select_from(Job)) == 1
-    job = db_session.scalar(
-        select(Job).where(Job.source_name == "himalayas")
-    )
-    assert job.title == "Updated Developer"
-
-
-def test_himalayas_ingestion_preserves_verified_metadata(
+def test_himalayas_batch_preserves_verified_metadata_and_manual_application_url(
     db_session, monkeypatch
 ):
     verified_at = datetime.now(timezone.utc)
@@ -289,6 +245,7 @@ def test_himalayas_ingestion_preserves_verified_metadata(
         eligibility_verified_by="admin-1",
     )
     existing = Job(**fields)
+    existing.application_url = "https://boards.greenhouse.io/example/jobs/123"
     db_session.add(existing)
     db_session.commit()
 
@@ -298,12 +255,19 @@ def test_himalayas_ingestion_preserves_verified_metadata(
 
     monkeypatch.setattr(
         job_ingestion,
-        "fetch_himalayas_jobs",
-        lambda: [incoming],
+        "fetch_himalayas_batch",
+        lambda **_kwargs: {
+            "jobs": [incoming],
+            "next_cursor": None,
+            "pages_fetched": 1,
+            "complete": True,
+        },
     )
-    job_ingestion.ingest_himalayas_jobs(db_session)
+
+    result = job_ingestion.ingest_himalayas_batch(db_session)
     db_session.refresh(existing)
 
+    assert result["updated"] == 1
     assert existing.title == "Refreshed Developer"
     assert existing.eligible_countries == ["Kenya"]
     assert existing.eligibility_status == "eligible"
@@ -314,107 +278,61 @@ def test_himalayas_ingestion_preserves_verified_metadata(
     assert existing.eligibility_evidence == "Reviewed evidence"
     assert existing.eligibility_verified_at == verified_at.replace(tzinfo=None)
     assert existing.eligibility_verified_by == "admin-1"
-
-
-def test_himalayas_ingestion_preserves_existing_application_url(
-    db_session, monkeypatch
-):
-    fields = incoming_himalayas_job()
-    existing = Job(**fields)
-    existing.application_url = (
-        "https://boards.greenhouse.io/example/jobs/123"
-    )
-    db_session.add(existing)
-    db_session.commit()
-
-    monkeypatch.setattr(
-        job_ingestion,
-        "fetch_himalayas_jobs",
-        lambda: [incoming_himalayas_job()],
-    )
-
-    job_ingestion.ingest_himalayas_jobs(db_session)
-    db_session.refresh(existing)
-
     assert existing.application_url == (
         "https://boards.greenhouse.io/example/jobs/123"
     )
-    assert existing.source_url == fields["source_url"]
-
-def test_himalayas_ingestion_skips_new_expired_job(
-    db_session, monkeypatch
-):
-    from datetime import datetime, timedelta, timezone
-
-    fields = incoming_himalayas_job(
-        expires_at=datetime.now(timezone.utc) - timedelta(days=1)
-    )
-    monkeypatch.setattr(
-        job_ingestion, "fetch_himalayas_jobs", lambda: [fields]
-    )
-
-    result = job_ingestion.ingest_himalayas_jobs(db_session)
-
-    assert result == {
-        "fetched": 1, "inserted": 0, "updated": 0, "expired": 1
-    }
-    assert db_session.scalar(select(func.count()).select_from(Job)) == 0
 
 
-def test_himalayas_ingestion_closes_previously_imported_expired_job(
-    db_session, monkeypatch
-):
-    from datetime import datetime, timedelta, timezone
-
-    fields = incoming_himalayas_job()
-    fields["listing_status"] = "active"
-    existing = Job(**fields)
+def test_himalayas_batch_updates_timezone_restrictions(db_session, monkeypatch):
+    existing = Job(**incoming_himalayas_job())
     db_session.add(existing)
     db_session.commit()
 
-    existing.expires_at = datetime.now(timezone.utc) - timedelta(days=1)
-    db_session.commit()
+    incoming = incoming_himalayas_job(title="Refreshed Developer")
+    incoming["timezone_restrictions"] = [1, 2, 3.5]
     monkeypatch.setattr(
-        job_ingestion, "fetch_himalayas_jobs", lambda: []
+        job_ingestion,
+        "fetch_himalayas_batch",
+        lambda **_kwargs: {
+            "jobs": [incoming],
+            "next_cursor": None,
+            "pages_fetched": 1,
+            "complete": True,
+        },
     )
 
-    job_ingestion.ingest_himalayas_jobs(db_session)
+    result = job_ingestion.ingest_himalayas_batch(db_session)
     db_session.refresh(existing)
 
-    assert existing.listing_status == "closed"
+    assert result["updated"] == 1
+    assert existing.timezone_restrictions == [1, 2, 3.5]
 
 
-def test_himalayas_ingestion_failure_does_not_change_existing_jobs(
+def test_himalayas_batch_preserves_timezone_when_incoming_value_unknown(
     db_session, monkeypatch
 ):
-    from app.services.himalayas_adapter import HimalayasAPIError
+    existing = Job(**incoming_himalayas_job())
+    db_session.add(existing)
+    db_session.commit()
 
-    fields = incoming_himalayas_job()
+    incoming = incoming_himalayas_job(title="Refreshed Developer")
+    incoming["timezone_restrictions"] = None
     monkeypatch.setattr(
-        job_ingestion, "fetch_himalayas_jobs", lambda: [fields]
+        job_ingestion,
+        "fetch_himalayas_batch",
+        lambda **_kwargs: {
+            "jobs": [incoming],
+            "next_cursor": None,
+            "pages_fetched": 1,
+            "complete": True,
+        },
     )
-    job_ingestion.ingest_himalayas_jobs(db_session)
 
-    existing = db_session.scalar(
-        select(Job).where(Job.source_name == "himalayas")
-    )
-    original_seen_at = existing.last_seen_at
+    result = job_ingestion.ingest_himalayas_batch(db_session)
+    db_session.refresh(existing)
 
-    def failed_fetch():
-        raise HimalayasAPIError("Simulated upstream failure")
-
-    monkeypatch.setattr(
-        job_ingestion, "fetch_himalayas_jobs", failed_fetch
-    )
-    with pytest.raises(HimalayasAPIError):
-        job_ingestion.ingest_himalayas_jobs(db_session)
-
-    db_session.expire_all()
-    unchanged = db_session.scalar(
-        select(Job).where(Job.source_name == "himalayas")
-    )
-    assert unchanged.last_seen_at == original_seen_at
-    assert unchanged.listing_status == "unknown"
+    assert result["updated"] == 1
+    assert existing.timezone_restrictions == [-5, -4]
 
 
 def test_himalayas_batch_persists_cursor_and_resumes(
@@ -829,50 +747,3 @@ def test_manual_himalayas_batch_rejects_automation_owned_cursor(
     assert state.automation_run_id == run.id
     assert state.status == "running"
     assert state.pages_fetched == 0
-
-
-
-def test_himalayas_ingestion_updates_timezone_restrictions(
-    db_session, monkeypatch
-):
-    fields = incoming_himalayas_job()
-    existing = Job(**fields)
-    db_session.add(existing)
-    db_session.commit()
-
-    incoming = incoming_himalayas_job(title="Refreshed Developer")
-    incoming["timezone_restrictions"] = [1, 2, 3.5]
-    monkeypatch.setattr(
-        job_ingestion,
-        "fetch_himalayas_jobs",
-        lambda: [incoming],
-    )
-
-    result = job_ingestion.ingest_himalayas_jobs(db_session)
-    db_session.refresh(existing)
-
-    assert result["updated"] == 1
-    assert existing.timezone_restrictions == [1, 2, 3.5]
-
-
-def test_himalayas_ingestion_preserves_timezone_when_incoming_value_unknown(
-    db_session, monkeypatch
-):
-    fields = incoming_himalayas_job()
-    existing = Job(**fields)
-    db_session.add(existing)
-    db_session.commit()
-
-    incoming = incoming_himalayas_job(title="Refreshed Developer")
-    incoming["timezone_restrictions"] = None
-    monkeypatch.setattr(
-        job_ingestion,
-        "fetch_himalayas_jobs",
-        lambda: [incoming],
-    )
-
-    result = job_ingestion.ingest_himalayas_jobs(db_session)
-    db_session.refresh(existing)
-
-    assert result["updated"] == 1
-    assert existing.timezone_restrictions == [-5, -4]

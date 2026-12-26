@@ -6,10 +6,7 @@ from sqlalchemy import select, text, update
 from sqlalchemy.orm import Session
 
 from app.models.job import Job
-from app.services.himalayas_adapter import (
-    fetch_himalayas_batch,
-    fetch_himalayas_jobs,
-)
+from app.services.himalayas_adapter import fetch_himalayas_batch
 from app.services.jobicy_adapter import fetch_jobicy_jobs
 from app.services.job_matching_corpus import mark_job_matching_corpus_changed
 
@@ -101,75 +98,8 @@ def ingest_jobicy_jobs(db: Session) -> dict[str, int]:
     }
 
 
-def ingest_himalayas_jobs(db: Session) -> dict[str, int]:
-    """Import Himalayas listings and close listings whose expiry has passed."""
-    # Fetch and validate the complete feed before modifying the database.
-    incoming_jobs = fetch_himalayas_jobs()
-    now = datetime.now(timezone.utc)
+from app.services.himalayas_adapter import fetch_himalayas_batch
 
-    inserted = 0
-    updated = 0
-    expired = 0
-    corpus_changed = False
-
-    try:
-        # Close previously imported Himalayas listings whose expiry has passed,
-        # including listings no longer present in the latest feed.
-        existing_himalayas_jobs = db.scalars(
-            select(Job).where(Job.source_name == "himalayas")
-        ).all()
-
-        for existing in existing_himalayas_jobs:
-            if _is_expired(existing.expires_at, now):
-                existing.listing_status = "closed"
-
-        for fields in incoming_jobs:
-            statement = select(Job).where(
-                Job.source_name == fields["source_name"],
-                Job.source_job_id == fields["source_job_id"],
-            )
-            existing = db.scalar(statement)
-            is_expired = _is_expired(fields.get("expires_at"), now)
-
-            if is_expired:
-                expired += 1
-
-                # Never create a new database record for an expired listing.
-                # If already imported, refresh its source data and close it.
-                if existing is not None:
-                    corpus_changed = (
-                        _update_existing_job(existing, fields) or corpus_changed
-                    )
-                    existing.listing_status = "closed"
-                    existing.last_seen_at = now
-                    updated += 1
-
-                continue
-
-            if existing is None:
-                db.add(Job(**fields, last_seen_at=now))
-                inserted += 1
-                corpus_changed = True
-            else:
-                corpus_changed = (
-                    _update_existing_job(existing, fields) or corpus_changed
-                )
-                existing.last_seen_at = now
-                updated += 1
-
-        if corpus_changed:
-            mark_job_matching_corpus_changed(db)
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise
-
-    return {
-        "fetched": len(incoming_jobs),
-        "inserted": inserted,
-        "updated": updated,
-        "expired": expired,
-    }
 
 def ingest_himalayas_batch(
     db: Session,
