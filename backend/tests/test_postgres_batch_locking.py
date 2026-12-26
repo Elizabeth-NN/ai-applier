@@ -2575,3 +2575,119 @@ def test_concurrent_candidate_profile_creation_recovers_unique_conflict(
         assert len(profiles) == 1
         assert profiles[0].full_name == "Second transaction name"
         assert profiles[0].skills == ["FastAPI"]
+
+
+def test_resume_deletion_waits_for_active_file_read_lock(
+    postgres_schema,
+    monkeypatch,
+):
+    from app.api import resumes as resumes_api
+
+    session_factory = postgres_schema
+    user_id = "postgres_resume_read_delete_race_user"
+    storage_deleted = threading.Event()
+
+    with session_factory() as db:
+        resume = Resume(
+            user_id=user_id,
+            original_filename="resume.pdf",
+            storage_key="postgres-resume-read-delete-race.pdf",
+            content_type="application/pdf",
+            size_bytes=100,
+        )
+        db.add(resume)
+        db.commit()
+        resume_id = resume.id
+
+    def record_storage_deletion(*args, **kwargs):
+        storage_deleted.set()
+
+    monkeypatch.setattr(
+        resumes_api.resume_storage,
+        "delete_resume",
+        record_storage_deletion,
+    )
+
+    from app.api.resumes import get_owned_resume
+
+    reader = session_factory()
+    get_owned_resume(
+        resume_id,
+        user_id,
+        reader,
+        for_update=True,
+    )
+
+    started = threading.Event()
+    finished = threading.Event()
+    outcome = {}
+
+    def delete_in_second_transaction():
+        with session_factory() as db:
+            db.execute(
+                text(
+                    "SELECT set_config("
+                    "'application_name', "
+                    "'resume_read_delete_race_worker', false)"
+                )
+            )
+            started.set()
+            try:
+                resumes_api.delete_resume(resume_id, user_id, db)
+            except BaseException as exc:
+                outcome["error"] = exc
+            finally:
+                finished.set()
+
+    worker = threading.Thread(
+        target=delete_in_second_transaction,
+        daemon=True,
+    )
+    worker.start()
+
+    try:
+        assert started.wait(timeout=2), (
+            "Resume deletion worker did not start."
+        )
+
+        blocked_on_lock = False
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with session_factory() as observer:
+                blocked_on_lock = observer.execute(
+                    text(
+                        """
+                        SELECT EXISTS (
+                            SELECT 1
+                            FROM pg_stat_activity
+                            WHERE application_name =
+                                'resume_read_delete_race_worker'
+                              AND wait_event_type = 'Lock'
+                        )
+                        """
+                    )
+                ).scalar_one()
+
+            if blocked_on_lock or finished.is_set():
+                break
+            time.sleep(0.05)
+
+        assert blocked_on_lock, (
+            "Resume deletion was not observed waiting for the active read lock."
+        )
+        assert not storage_deleted.is_set(), (
+            "Resume storage was deleted before the active read released its lock."
+        )
+        reader.commit()
+    finally:
+        if reader.in_transaction():
+            reader.rollback()
+        reader.close()
+
+    assert finished.wait(timeout=5), "Resume deletion remained blocked."
+    worker.join(timeout=1)
+    assert "error" not in outcome, repr(outcome.get("error"))
+    assert storage_deleted.is_set(), "Resume storage cleanup did not run."
+
+    with session_factory() as db:
+        assert db.get(Resume, resume_id) is None
