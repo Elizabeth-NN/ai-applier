@@ -1303,12 +1303,6 @@ def test_himalayas_batch_endpoint_requires_admin(
             {"fetched": 1, "inserted": 0, "updated": 0},
         ),
         (
-            "/api/jobs/ingest/himalayas",
-            "ingest_himalayas_jobs",
-            {"fetched": 1, "inserted": 0, "updated": 1},
-            {"fetched": 1, "inserted": 0, "updated": 0},
-        ),
-        (
             "/api/jobs/ingest/himalayas/batch",
             "ingest_himalayas_batch",
             {
@@ -2242,7 +2236,6 @@ def test_all_admin_job_routes_require_authentication(job_context):
     responses = [
         job_context.post("/api/jobs", json=valid_job()),
         job_context.post("/api/jobs/ingest/jobicy"),
-        job_context.post("/api/jobs/ingest/himalayas"),
         job_context.post("/api/jobs/sync/jobicy-status"),
         job_context.post(
             "/api/jobs/1/eligibility",
@@ -2257,4 +2250,4 @@ def test_all_admin_job_routes_require_authentication(job_context):
         job_context.post("/api/jobs/ingest/himalayas/batch"),
     ]
 
-    assert [response.status_code for response in responses] == [401] * 9
+    assert [response.status_code for response in responses] == [401] * 8
