@@ -264,7 +264,7 @@ def fill_candidate_profile_from_resume(
     ),
     db: Session = Depends(get_db),
 ):
-    resume = get_owned_resume(resume_id, user_id, db)
+    resume = get_owned_resume(resume_id, user_id, db, for_update=True)
     parsed = parse_resume_fields(extract_resume_text(resume))
 
     if not parsed:
