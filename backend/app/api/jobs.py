@@ -55,10 +55,7 @@ from app.schemas.job import (
     JobScreeningStartResponse,
 )
 from app.schemas.himalayas_ingestion import HimalayasBatchIngestionResult
-from app.services.job_ingestion import (
-    ingest_himalayas_jobs,
-    ingest_jobicy_jobs,
-)
+from app.services.job_ingestion import ingest_jobicy_jobs
 from app.services.himalayas_adapter import HimalayasAPIError
 from app.services.jobicy_adapter import JobicyAPIError
 from app.services.job_status_sync import sync_jobicy_statuses
@@ -403,26 +400,6 @@ def refresh_jobicy_jobs(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Jobicy could not provide a complete, valid feed.",
-        ) from exc
-
-
-@router.post("/ingest/himalayas")
-def refresh_himalayas_jobs(
-    _admin_id: CurrentAdmin,
-    db: Session = Depends(get_db),
-):
-    """Import and refresh jobs from the public Himalayas feed."""
-    try:
-        result = ingest_himalayas_jobs(db)
-
-        if result["inserted"] or result["updated"]:
-            _invalidate_corpus_term_weights()
-
-        return result
-    except HimalayasAPIError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Himalayas could not provide a complete, valid feed.",
         ) from exc
 
 
