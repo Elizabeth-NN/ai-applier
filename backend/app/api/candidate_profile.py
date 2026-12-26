@@ -75,6 +75,28 @@ def _get_profile(
     return db.scalar(statement)
 
 
+def _get_or_create_profile_for_update(
+    user_id: str,
+    db: Session,
+) -> CandidateProfile:
+    profile = _get_profile(user_id, db, for_update=True)
+    if profile is not None:
+        return profile
+
+    profile = CandidateProfile(user_id=user_id)
+    db.add(profile)
+
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        profile = _get_profile(user_id, db, for_update=True)
+        if profile is None:
+            raise
+
+    return profile
+
+
 def _is_empty(value) -> bool:
     if value is None:
         return True
@@ -209,11 +231,7 @@ def upsert_candidate_profile(
     user_id: CurrentUser,
     db: Session = Depends(get_db),
 ):
-    profile = _get_profile(user_id, db, for_update=True)
-
-    if profile is None:
-        profile = CandidateProfile(user_id=user_id)
-        db.add(profile)
+    profile = _get_or_create_profile_for_update(user_id, db)
 
     for field, value in payload.model_dump().items():
         setattr(profile, field, value)
@@ -255,10 +273,7 @@ def fill_candidate_profile_from_resume(
             detail="Could not extract any profile information from this resume.",
         )
 
-    profile = _get_profile(user_id, db, for_update=True)
-    if profile is None:
-        profile = CandidateProfile(user_id=user_id)
-        db.add(profile)
+    profile = _get_or_create_profile_for_update(user_id, db)
 
     updated, kept, unmapped = _apply_parsed_fields(profile, parsed, overwrite)
     _fill_null_defaults(profile)
